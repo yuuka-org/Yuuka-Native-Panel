@@ -183,6 +183,14 @@ sendiri:
   dengan domain primary. Domain primary tidak bisa dihapus dari sini.
   Wildcard Hostname (Cloudflare for SaaS) juga di sini. Kolom SSL cuma
   status ringkas — kelola sertifikatnya di tab **SSL**.
+- **SSL otomatis saat dibuat**: form Tambah Website / Aplikasi Node.js punya
+  centang "Terbitkan SSL otomatis" (default aktif). Setelah dibuat, panel mencoba
+  `certbot` untuk domain itu; kalau gagal (DNS belum mengarah, rate limit), website
+  tetap jadi dan muncul peringatan, SSL bisa diulang dari halaman SSL.
+- **Catch-all HTTPS**: installer/update menulis `/etc/nginx/conf.d/00-yuuka-default-ssl.conf`
+  (`listen 443 ssl default_server`, sertifikat self-signed, `return 444`). Tanpa
+  ini, domain yang belum punya blok 443 sendiri jatuh ke vhost panel dan menampilkan
+  HTML panel.
 - **SSL** (`website_ssl.php`) — Issue SSL (Let's Encrypt, pilih tipe
   sertifikat **RSA** default atau **ECDSA**, lihat bagian [Domain](#domain)
   di bawah untuk alasannya), Remove SSL, dan Upload SSL Manual, untuk tiap

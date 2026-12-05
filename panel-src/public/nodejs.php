@@ -46,7 +46,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 trim((string) ($_POST['git_repo_url'] ?? '')) ?: null,
                 trim((string) ($_POST['git_branch'] ?? '')) ?: null
             );
-            flash('success', "Aplikasi {$app['app_name']} berhasil dijalankan via PM2 (port {$port}).");
+            $sslNote = '';
+            if (isset($_POST['auto_ssl']) && !empty($app['domain'])) {
+                $sslErr = SSLService::tryAutoIssue((string) $app['domain'], (string) $user['email'], $user['id']);
+                $sslNote = $sslErr === null ? ' SSL berhasil diterbitkan.' : '';
+                if ($sslErr !== null) {
+                    flash('warning', "Aplikasi dibuat, tapi SSL otomatis gagal: {$sslErr}");
+                }
+            }
+            flash('success', "Aplikasi {$app['app_name']} berhasil dijalankan via PM2 (port {$port}).{$sslNote}");
         } elseif ($action === 'git_pull') {
             Rbac::require('nodejs.control');
             NodeService::gitPull((int) $_POST['id'], $user['id']);
@@ -320,6 +328,13 @@ include __DIR__ . '/partials/header.php';
             <div class="col-md-4">
               <label class="form-label">Branch (opsional)</label>
               <input type="text" name="git_branch" class="form-control" placeholder="main">
+            </div>
+            <div class="col-12">
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="auto_ssl" value="1" id="autoSslNode" checked>
+            <label class="form-check-label" for="autoSslNode">Terbitkan SSL (Let's Encrypt) otomatis jika domain diisi</label>
+            <div class="form-text">DNS domain harus sudah mengarah ke server ini (atau lewat Cloudflare Tunnel). Kalau gagal, aplikasi tetap dibuat dan SSL bisa diterbitkan ulang dari pengaturan Domain/SSL aplikasi.</div>
+          </div>
             </div>
             <div class="col-12">
               <label class="form-label">Environment Variables (.env format, satu baris per variabel)</label>

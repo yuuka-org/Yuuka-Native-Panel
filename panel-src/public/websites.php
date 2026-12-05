@@ -20,7 +20,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 trim((string) ($_POST['git_repo_url'] ?? '')) ?: null,
                 trim((string) ($_POST['git_branch'] ?? '')) ?: null
             );
-            flash('success', "Website {$site['domain']} berhasil dibuat.");
+            $sslNote = '';
+            if (isset($_POST['auto_ssl'])) {
+                $sslErr = SSLService::tryAutoIssue($site['domain'], (string) $user['email'], $user['id']);
+                $sslNote = $sslErr === null ? ' SSL berhasil diterbitkan.' : '';
+                if ($sslErr !== null) {
+                    flash('warning', "Website dibuat, tapi SSL otomatis gagal: {$sslErr}");
+                }
+            }
+            flash('success', "Website {$site['domain']} berhasil dibuat.{$sslNote}");
         } elseif ($action === 'git_pull') {
             Rbac::require('website.create');
             NginxService::gitPull((int) $_POST['id'], $user['id']);
@@ -207,6 +215,11 @@ include __DIR__ . '/partials/header.php';
           <div class="mb-3">
             <label class="form-label">Branch (opsional, kosongkan = default repo)</label>
             <input type="text" name="git_branch" class="form-control" placeholder="main">
+          </div>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" name="auto_ssl" value="1" id="autoSslSite" checked>
+            <label class="form-check-label" for="autoSslSite">Terbitkan SSL (Let's Encrypt) otomatis setelah website dibuat</label>
+            <div class="form-text">DNS domain harus sudah mengarah ke server ini (atau lewat Cloudflare Tunnel). Kalau gagal, website tetap dibuat dan SSL bisa diterbitkan ulang dari Settings &gt; SSL.</div>
           </div>
           <p class="text-muted small mb-0">Kalau URL Git dikosongkan, document root kosong akan dibuat otomatis di <code>/var/www/&lt;domain&gt;/public</code>.</p>
         </div>

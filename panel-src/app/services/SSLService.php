@@ -68,6 +68,22 @@ final class SSLService
     }
 
     /**
+     * Penerbitan otomatis setelah domain baru dibuat: tidak pernah melempar -
+     * website/app sudah jadi, SSL hanya bonus. Return null kalau sukses, atau
+     * pesan singkat kalau gagal (DNS belum mengarah, rate limit LE, dsb).
+     */
+    public static function tryAutoIssue(string $domain, string $email, ?int $userId): ?string
+    {
+        try {
+            self::issueForDomain($domain, $email, $userId);
+            return null;
+        } catch (InvalidArgumentException|RuntimeException $e) {
+            $msg = trim(preg_replace('/\s+/', ' ', $e->getMessage()) ?? '');
+            return mb_substr($msg, 0, 300) . ' - bisa diulang dari pengaturan SSL domain ini.';
+        }
+    }
+
+    /**
      * SSL for the PANEL'S OWN domain - deliberately separate from
      * issueForDomain() above, which only ever operates on rows in the
      * `domains`/`websites` tables (customer sites). The panel's own vhost

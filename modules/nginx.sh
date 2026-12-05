@@ -167,6 +167,50 @@ EOF
     state_mark "nginx:snippets"
 }
 
+# Catch-all HTTPS (443). Tanpa ini, domain yang belum punya blok 443 sendiri
+# (mis. website baru yang SSL-nya belum terbit, sementara Cloudflare/Tunnel
+# menyambung ke origin lewat HTTPS) jatuh ke server block 443 PERTAMA - yaitu
+# vhost panel - sehingga browser menampilkan HTML panel di domain website.
+# Dengan default_server eksplisit, host tak dikenal ditutup (444) dan panel
+# hanya melayani server_name-nya sendiri. Sertifikat self-signed hanya agar
+# handshake bisa selesai; tidak pernah dipercaya klien.
+module_nginx_default_ssl_catchall() {
+    local dir="/etc/nginx/ssl" conf="/etc/nginx/conf.d/00-yuuka-default-ssl.conf"
+    command_exists openssl || { log_warn "openssl tidak ada, catch-all HTTPS dilewati"; return 0; }
+    mkdir -p "$dir" /etc/nginx/conf.d
+    if [[ ! -s "${dir}/default.crt" || ! -s "${dir}/default.key" ]]; then
+        openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=yuuka-default" \
+            -keyout "${dir}/default.key" -out "${dir}/default.crt" >/dev/null 2>&1 \
+            || { log_warn "Gagal membuat sertifikat default, catch-all HTTPS dilewati"; return 0; }
+        chmod 600 "${dir}/default.key"
+    fi
+    # default_server 443 milik konfigurasi lain (manual) -> jangan bentrok.
+    if grep -rlsE "listen[^;]*443[^;]*default_server" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null \
+        | grep -qv "00-yuuka-default-ssl.conf"; then
+        log_info "default_server 443 sudah ada di konfigurasi lain, catch-all HTTPS dilewati"
+        return 0
+    fi
+    write_file_if_changed "$conf" <<EOF
+# Dikelola Yuuka Panel - host HTTPS tak dikenal tidak boleh jatuh ke vhost panel.
+server {
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
+    server_name _;
+    ssl_certificate     ${dir}/default.crt;
+    ssl_certificate_key ${dir}/default.key;
+    return 444;
+}
+EOF
+    if nginx -t >>"$INSTALL_LOG_FILE" 2>&1; then
+        systemctl reload nginx 2>/dev/null || true
+        log_ok "Catch-all HTTPS (443) aktif: host tak dikenal tidak lagi menampilkan panel"
+    else
+        log_warn "Catch-all HTTPS membuat konfigurasi nginx tidak valid, dibatalkan"
+        rm -f "$conf"
+        nginx -t >>"$INSTALL_LOG_FILE" 2>&1 && systemctl reload nginx 2>/dev/null || true
+    fi
+}
+
 module_nginx_hardening() {
     log_step "Menerapkan hardening dasar nginx.conf"
 
@@ -194,4 +238,5 @@ module_nginx_run_all() {
     module_nginx_install
     module_nginx_snippets
     module_nginx_hardening
+    module_nginx_default_ssl_catchall
 }
