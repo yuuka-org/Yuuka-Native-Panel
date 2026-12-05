@@ -10,6 +10,9 @@ PHP_VERSIONS=("7.4" "8.0" "8.1" "8.2" "8.3" "8.4")
 PHP_INITIAL_VERSION="8.3"
 PHP_EXTENSIONS=(bcmath curl fpm gd intl mbstring mysql opcache readline soap sqlite3 xml zip)
 PHP_OPTIONAL_EXTENSIONS=(redis imagick)
+# Ekstensi tambahan yang bisa dipasang/dihapus dari panel (paket php<versi>-<nama>).
+# Ekstensi inti (PHP_EXTENSIONS) tidak boleh dihapus karena dipakai panel & situs.
+PHP_EXTRA_EXTENSIONS=(apcu bz2 gmp imagick imap ldap memcached mongodb pgsql redis snmp ssh2 tidy xdebug yaml)
 PHP_INSTALLED_VERSIONS=()
 
 module_php_add_repo() {
@@ -480,6 +483,29 @@ module_php_add_version() {
     module_php_install_version "$version" || { log_error "Gagal memasang PHP ${version}"; return 1; }
     module_php_php2shell_mitigate "$version"
     log_ok "PHP ${version} terpasang. Sekarang bisa dipilih saat membuat/mengedit Website."
+}
+
+# Pasang / hapus satu ekstensi PHP (paket php<versi>-<ekstensi>) lalu restart FPM.
+module_php_ext_install() {
+    local version="$1" ext="$2" pkg
+    pkg="php${version}-${ext}"
+    pkg_installed "php${version}-fpm" || { log_error "PHP ${version} belum terpasang"; return 1; }
+    [[ " ${PHP_EXTENSIONS[*]} ${PHP_EXTRA_EXTENSIONS[*]} " =~ " ${ext} " ]] || { log_error "Ekstensi tidak dikenal: ${ext}"; return 1; }
+    if pkg_installed "$pkg"; then log_ok "${pkg} sudah terpasang"; return 0; fi
+    apt-cache show "$pkg" >/dev/null 2>&1 || { log_error "Paket ${pkg} tidak tersedia di repository"; return 1; }
+    apt_install "$pkg" || { log_error "Gagal memasang ${pkg}"; return 1; }
+    systemctl restart "php${version}-fpm" 2>/dev/null || true
+    log_ok "Ekstensi ${ext} terpasang untuk PHP ${version}"
+}
+
+module_php_ext_remove() {
+    local version="$1" ext="$2" pkg
+    pkg="php${version}-${ext}"
+    [[ " ${PHP_EXTRA_EXTENSIONS[*]} " =~ " ${ext} " ]] || { log_error "Ekstensi ${ext} adalah ekstensi inti dan tidak boleh dihapus"; return 1; }
+    pkg_installed "$pkg" || { log_ok "${pkg} memang belum terpasang"; return 0; }
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y "$pkg" || { log_error "Gagal menghapus ${pkg}"; return 1; }
+    systemctl restart "php${version}-fpm" 2>/dev/null || true
+    log_ok "Ekstensi ${ext} dihapus dari PHP ${version}"
 }
 
 # Update paket PHP yang terpasang (patch terbaru dari repo): satu versi, atau semua.

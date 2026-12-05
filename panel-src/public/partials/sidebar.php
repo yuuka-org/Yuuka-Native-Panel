@@ -20,7 +20,7 @@ $links = [
     ['href' => '/cron', 'icon' => 'bi-clock-history', 'label' => t('sidebar.cron_jobs'), 'perm' => 'cron.view', 'group' => 'server'],
     ['href' => '/logs', 'icon' => 'bi-file-text', 'label' => t('sidebar.log'), 'perm' => 'logs.view', 'group' => 'server'],
     ['href' => '/cloudflare', 'icon' => 'bi-cloud', 'label' => t('sidebar.cloudflare_tunnel'), 'perm' => 'monitoring.view', 'group' => 'server'],
-    ['href' => '/system', 'icon' => 'bi-arrow-repeat', 'label' => t('sidebar.system'), 'perm' => 'monitoring.view', 'group' => 'server'],
+    ['href' => '/system', 'icon' => 'bi-arrow-repeat', 'label' => t('sidebar.system'), 'perm' => 'monitoring.view', 'group' => 'server', 'match' => ['system', 'php_settings']],
     ['href' => '/terminal', 'icon' => 'bi-terminal', 'label' => t('sidebar.terminal'), 'perm' => 'terminal.access', 'group' => 'server'],
     ['href' => '/users', 'icon' => 'bi-people', 'label' => t('sidebar.user_management'), 'perm' => 'users.manage', 'group' => 'panel'],
     // Same "single sidebar slot, several physical pages" pattern as the

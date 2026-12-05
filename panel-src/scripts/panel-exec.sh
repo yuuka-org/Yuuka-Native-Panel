@@ -1518,6 +1518,73 @@ op_runtime_status() {
     return 0
 }
 
+PHP_EXT_BASE=(bcmath curl gd intl mbstring mysql opcache readline soap sqlite3 xml zip)
+PHP_EXT_EXTRA=(apcu bz2 gmp imagick imap ldap memcached mongodb pgsql redis snmp ssh2 tidy xdebug yaml)
+RE_PHP_VER='^(7\.4|8\.0|8\.1|8\.2|8\.3|8\.4)$'
+PHP_INI_DROPIN_NAME="99-yuuka-panel.ini"
+
+# 'ext:<nama>:<terpasang|tersedia|tidak-tersedia>:<inti|tambahan>' per ekstensi.
+op_php_ext_status() {
+    local v="${1:-}" e state kind
+    require_match "$v" "$RE_PHP_VER" "versi PHP"
+    dpkg-query -W -f='${db:Status-Abbrev}' "php${v}-fpm" 2>/dev/null | grep -q '^ii' || fail "PHP ${v} belum terpasang"
+    for e in "${PHP_EXT_BASE[@]}" "${PHP_EXT_EXTRA[@]}"; do
+        kind="tambahan"; [[ " ${PHP_EXT_BASE[*]} " == *" ${e} "* ]] && kind="inti"
+        if dpkg-query -W -f='${db:Status-Abbrev}' "php${v}-${e}" 2>/dev/null | grep -q '^ii'; then
+            state="terpasang"
+        elif apt-cache show "php${v}-${e}" >/dev/null 2>&1; then
+            state="tersedia"
+        else
+            state="tidak-tersedia"
+        fi
+        echo "ext:${e}:${state}:${kind}"
+    done
+    return 0
+}
+
+# Nilai php.ini efektif (drop-in panel menimpa php.ini bawaan).
+PHP_INI_KEYS=(memory_limit upload_max_filesize post_max_size max_execution_time max_input_vars max_input_time)
+op_php_ini_get() {
+    local v="${1:-}" k val dropin
+    require_match "$v" "$RE_PHP_VER" "versi PHP"
+    [[ -f "/etc/php/${v}/fpm/php.ini" ]] || fail "PHP ${v} belum terpasang"
+    dropin="/etc/php/${v}/fpm/conf.d/${PHP_INI_DROPIN_NAME}"
+    for k in "${PHP_INI_KEYS[@]}"; do
+        val=""
+        [[ -f "$dropin" ]] && val=$(sed -nE "s/^[[:space:]]*${k}[[:space:]]*=[[:space:]]*([^;[:space:]]+).*/\1/p" "$dropin" | tail -1)
+        [[ -n "$val" ]] || val=$(sed -nE "s/^[[:space:]]*${k}[[:space:]]*=[[:space:]]*([^;[:space:]]+).*/\1/p" "/etc/php/${v}/fpm/php.ini" | tail -1)
+        echo "ini:${k}:${val}"
+    done
+    return 0
+}
+
+op_php_ini_set() {
+    local v="${1:-}" k="${2:-}" val="${3:-}" dropin tmp
+    require_match "$v" "$RE_PHP_VER" "versi PHP"
+    [[ " ${PHP_INI_KEYS[*]} " == *" ${k} "* ]] || fail "Pengaturan php.ini tidak diizinkan: ${k}"
+    case "$k" in
+        memory_limit) require_match "$val" '^(-1|[0-9]{1,6}[KMG]?)$' "nilai ${k}" ;;
+        upload_max_filesize|post_max_size) require_match "$val" '^[0-9]{1,5}[KMG]?$' "nilai ${k}" ;;
+        *) require_match "$val" '^[0-9]{1,7}$' "nilai ${k}" ;;
+    esac
+    [[ -d "/etc/php/${v}/fpm/conf.d" ]] || fail "PHP ${v} belum terpasang"
+    dropin="/etc/php/${v}/fpm/conf.d/${PHP_INI_DROPIN_NAME}"
+    touch "$dropin"
+    tmp=$(mktemp)
+    grep -vE "^[[:space:]]*${k}[[:space:]]*=" "$dropin" > "$tmp" || true
+    echo "${k} = ${val}" >> "$tmp"
+    { echo "; Dikelola oleh Yuuka Panel (Sistem > PHP > Pengaturan)"; grep -v '^; Dikelola' "$tmp"; } > "$dropin"
+    rm -f "$tmp"
+    chmod 644 "$dropin"
+    # Uji konfigurasi sebelum restart supaya pool tidak mati karena nilai salah.
+    if ! "php-fpm${v}" -t >/dev/null 2>&1; then
+        sed -i -E "/^[[:space:]]*${k}[[:space:]]*=/d" "$dropin"
+        fail "Konfigurasi PHP ${v} tidak valid dengan nilai tersebut, dibatalkan"
+    fi
+    systemctl reload "php${v}-fpm" 2>/dev/null || systemctl restart "php${v}-fpm" 2>/dev/null || true
+    echo "OK: ${k}=${val} untuk PHP ${v}"
+}
+
 RE_RUNTIME_PHP_ARG='^(7\.4|8\.0|8\.1|8\.2|8\.3|8\.4|all)$'
 RE_RUNTIME_NODE_ARG='^(18|20|22|24|all)$'
 RE_RUNTIME_TOOL_ARG='^(composer|wp-cli)$'
@@ -1529,6 +1596,8 @@ op_runtime_task_status() {
 op_runtime_task() {
     local kind="${1:-}" action="${2:-}" arg="${3:-}"
     case "${kind}:${action}" in
+        php:ext-add|php:ext-remove)
+            require_match "$arg" '^(7\.4|8\.0|8\.1|8\.2|8\.3|8\.4) (apcu|bz2|gmp|imagick|imap|ldap|memcached|mongodb|pgsql|redis|snmp|ssh2|tidy|xdebug|yaml)$' "ekstensi PHP" ;;
         php:add|php:update|php:default)    require_match "$arg" "$RE_RUNTIME_PHP_ARG" "versi PHP" ;;
         node:add|node:update|node:default) require_match "$arg" "$RE_RUNTIME_NODE_ARG" "versi Node.js" ;;
         tool:install|tool:update|tool:remove) require_match "$arg" "$RE_RUNTIME_TOOL_ARG" "tool" ;;
@@ -2986,6 +3055,9 @@ case "$SUBCOMMAND" in
     runtime-status)               op_runtime_status ;;
     runtime-task)                 op_runtime_task "$@" ;;
     runtime-task-status)          op_runtime_task_status ;;
+    php-ext-status)               op_php_ext_status "$@" ;;
+    php-ini-get)                  op_php_ini_get "$@" ;;
+    php-ini-set)                  op_php_ini_set "$@" ;;
     installer-version-info)       op_installer_version_info ;;
     installer-check-update)       op_installer_check_update ;;
     installer-self-update)        op_installer_self_update ;;

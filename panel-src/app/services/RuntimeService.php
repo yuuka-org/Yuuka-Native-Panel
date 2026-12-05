@@ -74,6 +74,77 @@ final class RuntimeService
         }
     }
 
+    /** Ekstensi PHP tambahan yang boleh dipasang/dihapus - cermin PHP_EXTRA_EXTENSIONS di modules/php.sh. */
+    public const PHP_EXTRA_EXTENSIONS = ['apcu', 'bz2', 'gmp', 'imagick', 'imap', 'ldap', 'memcached', 'mongodb', 'pgsql', 'redis', 'snmp', 'ssh2', 'tidy', 'xdebug', 'yaml'];
+
+    /** Pengaturan php.ini yang bisa diubah dari panel: kunci => [label, contoh, bantuan]. */
+    public const PHP_INI = [
+        'memory_limit' => ['Memory limit', '256M', 'Memori maksimum per request (mis. 256M, atau -1 = tanpa batas)'],
+        'upload_max_filesize' => ['Upload max filesize', '64M', 'Ukuran maksimum satu file upload'],
+        'post_max_size' => ['Post max size', '64M', 'Ukuran maksimum seluruh body POST (isi >= upload max filesize)'],
+        'max_execution_time' => ['Max execution time', '60', 'Detik maksimum eksekusi satu script'],
+        'max_input_time' => ['Max input time', '60', 'Detik maksimum untuk membaca input request'],
+        'max_input_vars' => ['Max input vars', '3000', 'Jumlah variabel input maksimum per request'],
+    ];
+
+    /** @return array<int,array{name:string,state:string,kind:string}> */
+    public static function phpExtensions(string $version): array
+    {
+        if (!in_array($version, PhpService::ALL_VERSIONS, true)) {
+            return [];
+        }
+        $result = Executor::run('php-ext-status', [$version], null, 30);
+        $list = [];
+        if (!$result['ok']) {
+            return $list;
+        }
+        foreach (explode("\n", $result['output']) as $line) {
+            $p = explode(':', trim($line));
+            if (count($p) === 4 && $p[0] === 'ext') {
+                $list[] = ['name' => $p[1], 'state' => $p[2], 'kind' => $p[3]];
+            }
+        }
+        return $list;
+    }
+
+    /** @return array<string,string> */
+    public static function phpIni(string $version): array
+    {
+        if (!in_array($version, PhpService::ALL_VERSIONS, true)) {
+            return [];
+        }
+        $result = Executor::run('php-ini-get', [$version], null, 15);
+        $out = [];
+        if ($result['ok']) {
+            foreach (explode("\n", $result['output']) as $line) {
+                $p = explode(':', trim($line), 3);
+                if (count($p) === 3 && $p[0] === 'ini') {
+                    $out[$p[1]] = $p[2];
+                }
+            }
+        }
+        return $out;
+    }
+
+    public static function setPhpIni(string $version, string $key, string $value, ?int $userId): void
+    {
+        $value = trim($value);
+        $ok = in_array($version, PhpService::ALL_VERSIONS, true) && isset(self::PHP_INI[$key])
+            && match ($key) {
+                'memory_limit' => preg_match('/^(-1|[0-9]{1,6}[KMG]?)$/', $value) === 1,
+                'upload_max_filesize', 'post_max_size' => preg_match('/^[0-9]{1,5}[KMG]?$/', $value) === 1,
+                default => preg_match('/^[0-9]{1,7}$/', $value) === 1,
+            };
+        if (!$ok) {
+            throw new InvalidArgumentException('Nilai pengaturan PHP tidak valid');
+        }
+        $result = Executor::run('php-ini-set', [$version, $key, $value], null, 60);
+        if (!$result['ok']) {
+            throw new RuntimeException(trim($result['output']) ?: 'Gagal menyimpan pengaturan PHP');
+        }
+        ActivityLog::record($userId, 'system.php_ini', "PHP {$version}: {$key}={$value}");
+    }
+
     public static function taskRunning(): bool
     {
         $result = Executor::run('runtime-task-status', [], null, 10);
@@ -84,8 +155,10 @@ final class RuntimeService
     public static function startTask(string $kind, string $action, string $arg, ?int $userId): void
     {
         $valid = match ($kind) {
-            'php' => in_array($action, ['add', 'update', 'default'], true)
-                && ($arg === 'all' ? $action === 'update' : in_array($arg, PhpService::ALL_VERSIONS, true)),
+            'php' => in_array($action, ['ext-add', 'ext-remove'], true)
+                ? self::validExtArg($arg)
+                : (in_array($action, ['add', 'update', 'default'], true)
+                    && ($arg === 'all' ? $action === 'update' : in_array($arg, PhpService::ALL_VERSIONS, true))),
             'node' => in_array($action, ['add', 'update', 'default'], true)
                 && ($arg === 'all' ? $action === 'update' : in_array($arg, self::NODE_CATALOG, true)),
             'tool' => in_array($action, ['install', 'update', 'remove'], true) && isset(self::TOOLS[$arg]),
@@ -99,5 +172,14 @@ final class RuntimeService
             throw new RuntimeException(trim($result['output']) ?: 'Gagal memulai tugas');
         }
         ActivityLog::record($userId, 'system.runtime_task', "{$kind} {$action} {$arg}");
+    }
+
+    /** Argumen ekstensi: "<versi> <ekstensi>", mis. "8.3 redis". */
+    private static function validExtArg(string $arg): bool
+    {
+        $parts = explode(' ', $arg);
+        return count($parts) === 2
+            && in_array($parts[0], PhpService::ALL_VERSIONS, true)
+            && in_array($parts[1], self::PHP_EXTRA_EXTENSIONS, true);
     }
 }

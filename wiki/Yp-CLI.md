@@ -50,6 +50,7 @@ dari panel (**Sistem > Versi PHP, Node.js & Tools**) atau lewat perintah ini
 | `yp php list` / `yp node list` / `yp tool list` | Tampilkan yang terpasang dan default |
 | `yp php add <7.4\|8.0\|8.1\|8.2\|8.3\|8.4>` | Pasang versi PHP-FPM lain (+ ekstensi umum + mitigasi php2shell) |
 | `yp php update [<versi>\|all]` | Upgrade paket PHP terpasang ke patch terbaru, restart PHP-FPM-nya |
+| `yp php ext-add <versi> <ekstensi>` / `yp php ext-remove ...` | Pasang/hapus ekstensi PHP tambahan (mis. `yp php ext-add 8.3 redis`) |
 | `yp php default <versi>` | Ganti PHP CLI default (`update-alternatives`) |
 | `yp node add <18\|20\|22\|24>` | Pasang major Node.js lewat NVM |
 | `yp node update [<major>\|all]` | Pasang patch terbaru satu major (paket global ikut dibawa) |

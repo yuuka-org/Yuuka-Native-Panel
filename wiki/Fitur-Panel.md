@@ -913,3 +913,14 @@ semua), jadikan versi tertentu default, dan pasang/update/hapus tool CLI
 berjalan sekali waktu. Setelah versi PHP ditambah, langsung muncul sebagai
 pilihan di Website; versi Node.js baru di Tambah/Edit Aplikasi Node.js.
 Perintah setara via SSH: lihat `Yp-CLI.md`.
+
+Tombol **Pengaturan** di tiap versi PHP terpasang membuka `php_settings.php?v=<versi>`:
+- **Ekstensi / Paket**: daftar paket `php<versi>-<nama>` (inti: bcmath, curl, gd,
+  intl, mbstring, mysql, opcache, readline, soap, sqlite3, xml, zip — tidak bisa
+  dihapus; tambahan: redis, imagick, memcached, mongodb, apcu, xdebug, pgsql,
+  ldap, imap, gmp, bz2, tidy, snmp, ssh2, yaml). Pasang/hapus berjalan di
+  background (`yp php ext-add|ext-remove`) lalu PHP-FPM versi itu di-restart.
+- **Pengaturan php.ini**: memory_limit, upload_max_filesize, post_max_size,
+  max_execution_time, max_input_time, max_input_vars. Disimpan di drop-in
+  `/etc/php/<versi>/fpm/conf.d/99-yuuka-panel.ini` (php.ini bawaan tidak diubah),
+  dites dengan `php-fpm<versi> -t` sebelum PHP-FPM di-reload.

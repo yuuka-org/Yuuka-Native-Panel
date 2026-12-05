@@ -224,6 +224,7 @@ $rtBtn = static function (string $kind, string $task, string $arg, string $label
                 <?php if (!$isDef): ?>
                   <?= $rtBtn('php', 'default', $v, 'Jadikan default', 'btn-outline-secondary', "Jadikan PHP {$v} sebagai default CLI (perintah php)? Situs tetap memakai versi masing-masing.", $runtimeBusy) ?>
                 <?php endif; ?>
+                <a href="/php_settings?v=<?= e($v) ?>" class="btn btn-sm btn-outline-dark"><i class="bi bi-sliders me-1"></i>Pengaturan</a>
                 <?= $rtBtn('php', 'update', $v, 'Update', 'btn-outline-primary', "Update PHP {$v} ke patch terbaru? PHP-FPM {$v} akan di-restart.", $runtimeBusy) ?>
               <?php endif; ?>
             </span>

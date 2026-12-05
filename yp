@@ -96,6 +96,7 @@ Pemakaian: yp <aksi> <target> [args...]
   yp version
   yp custom-build <nginx|php|nodejs|mariadb|phpmyadmin|ssl|cloudflare|panel|terminal|openssl>
   yp php-security [status]   (mitigasi/cek php2shell CVE-2026-109618/109619)
+  yp php <ext-add|ext-remove> <versi> <ekstensi>   (mis. yp php ext-add 8.3 redis)
   yp php <list|add|update|default> [versi]   (mis. yp php add 8.2, yp php update all, yp php default 8.3)
   yp node <list|add|update|default> [major]  (mis. yp node add 22, yp node update all, yp node default 22)
   yp tool <list|install|update|remove> [composer|wp-cli]
@@ -757,7 +758,7 @@ runtime_sync_settings() {
 }
 
 cmd_php() {
-    local sub="${1:-list}" arg="${2:-}"
+    local sub="${1:-list}" arg="${2:-}" arg2="${3:-}"
     runtime_load_modules
     case "$sub" in
         sync)   runtime_sync_settings ;;
@@ -773,6 +774,10 @@ cmd_php() {
         default) [[ -n "$arg" ]] || die "Sebutkan versi: yp php default <versi>"
                 module_php_set_default "$arg" || return 1
                 runtime_sync_settings ;;
+        ext-add)    [[ -n "$arg" && -n "$arg2" ]] || die "Pakai: yp php ext-add <versi> <ekstensi> (${PHP_EXTRA_EXTENSIONS[*]})"
+                module_php_ext_install "$arg" "$arg2" ;;
+        ext-remove) [[ -n "$arg" && -n "$arg2" ]] || die "Pakai: yp php ext-remove <versi> <ekstensi>"
+                module_php_ext_remove "$arg" "$arg2" ;;
         *) usage; exit 2 ;;
     esac
 }
@@ -970,7 +975,7 @@ case "$ACTION" in
     version) cmd_version ;;
     custom-build) cmd_custom_build "$TARGET" ;;
     php-security) cmd_php_security "$TARGET" ;;
-    php) cmd_php "$TARGET" "${3:-}" ;;
+    php) cmd_php "$TARGET" "${3:-}" "${4:-}" ;;
     node) cmd_node "$TARGET" "${3:-}" ;;
     tool) cmd_tool "$TARGET" "${3:-}" ;;
     help|--help|-h|"") usage ;;
