@@ -45,7 +45,16 @@ module_tools_require_php() {
     }
 }
 
+# Composer menolak jalan tanpa HOME/COMPOSER_HOME (unit systemd dari panel tidak membawanya).
+module_tools_composer_env() {
+    export HOME="${HOME:-/root}"
+    export COMPOSER_HOME="${COMPOSER_HOME:-${HOME}/.composer}"
+    export COMPOSER_ALLOW_SUPERUSER=1
+    mkdir -p "$COMPOSER_HOME" 2>/dev/null || true
+}
+
 module_tools_install_composer() {
+    module_tools_composer_env
     module_tools_require_php || return 1
     apt_install unzip git curl ca-certificates || log_warn "Gagal memasang unzip/git/curl - Composer tetap dicoba"
 
@@ -93,7 +102,8 @@ module_tools_update() {
     log_step "Update ${tool}"
     case "$tool" in
         composer)
-            COMPOSER_ALLOW_SUPERUSER=1 "${TOOLS_BIN_DIR}/composer" self-update --no-interaction --no-ansi 2>&1 \
+            module_tools_composer_env
+            "${TOOLS_BIN_DIR}/composer" self-update --no-interaction --no-ansi 2>&1 \
                 || { log_error "composer self-update gagal"; return 1; }
             ;;
         wp-cli)

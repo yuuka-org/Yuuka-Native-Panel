@@ -1612,7 +1612,7 @@ op_runtime_task() {
     # dievaluasi di dalam bash -c saat tugas benar-benar jalan.
     systemd-run --unit=yuuka-panel-runtime-task --collect \
         --description="Yuuka Panel: ${kind} ${action} ${arg}" \
-        -- /bin/bash -c "export NONINTERACTIVE=1; { echo \"=== \$(date -Iseconds) yp ${kind} ${action} ${arg} dimulai ===\"; timeout 1800 /usr/local/bin/yp ${kind} ${action} ${arg}; echo \"=== \$(date -Iseconds) selesai (exit=\$?) ===\"; } >>'${RUNTIME_TASK_LOG}' 2>&1" \
+        -- /bin/bash -c "export NONINTERACTIVE=1 HOME=/root COMPOSER_HOME=/root/.composer COMPOSER_ALLOW_SUPERUSER=1; { echo \"=== \$(date -Iseconds) yp ${kind} ${action} ${arg} dimulai ===\"; timeout 1800 /usr/local/bin/yp ${kind} ${action} ${arg}; rc=\$?; echo \"=== \$(date -Iseconds) selesai (exit=\$rc) ===\"; } >>'${RUNTIME_TASK_LOG}' 2>&1" \
         < /dev/null \
         || fail "Ada tugas runtime lain yang masih berjalan, atau gagal dijadwalkan"
     echo "OK: ${kind} ${action} ${arg} dimulai di background"
