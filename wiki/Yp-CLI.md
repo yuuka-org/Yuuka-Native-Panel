@@ -37,6 +37,33 @@ yp <aksi> <target> [args...]
 | `yp php-security` | Mitigasi php2shell (CVE-2026-109618/109619): upgrade paket PHP terpasang, pasang `conf.d/99-yuuka-php2shell.ini` di semua versi, restart pool yang berubah, pasang penyaring Nginx di vhost panel, lalu pindai indikator eksploitasi. Lihat [Keamanan § php2shell](Keamanan.md#mitigasi-php2shell-cve-2026-109618--cve-2026-109619) |
 | `yp php-security status` | Hanya membaca: status patch per versi PHP, status penyaring panel, indikator eksploitasi. Exit code = jumlah versi PHP yang belum aman |
 
+## `yp php` / `yp node` / `yp tool` — Versi Runtime & Tool
+
+Instalasi baru hanya memasang **satu** versi PHP dan **satu** versi Node.js
+(ditanya saat `install.sh`, default PHP 8.3 / Node.js 22). Sisanya dikelola
+dari panel (**Sistem > Versi PHP, Node.js & Tools**) atau lewat perintah ini
+(panel sendiri menjalankan perintah yang sama di background lewat
+`panel-exec.sh runtime-task`, log di `storage/logs/runtime-task.log`):
+
+| Perintah | Fungsi |
+|---|---|
+| `yp php list` / `yp node list` / `yp tool list` | Tampilkan yang terpasang dan default |
+| `yp php add <7.4\|8.0\|8.1\|8.2\|8.3\|8.4>` | Pasang versi PHP-FPM lain (+ ekstensi umum + mitigasi php2shell) |
+| `yp php update [<versi>\|all]` | Upgrade paket PHP terpasang ke patch terbaru, restart PHP-FPM-nya |
+| `yp php default <versi>` | Ganti PHP CLI default (`update-alternatives`) |
+| `yp node add <18\|20\|22\|24>` | Pasang major Node.js lewat NVM |
+| `yp node update [<major>\|all]` | Pasang patch terbaru satu major (paket global ikut dibawa) |
+| `yp node default <major>` | Ganti Node.js default (alias nvm + pm2 + unit startup diperbarui) |
+| `yp tool install\|update\|remove <composer\|wp-cli>` | Tool CLI di `/usr/local/bin` (otomatis tersedia di Terminal panel) |
+| `yp php sync` | Segarkan daftar versi terpasang + default ke tabel `settings` |
+
+`update.sh` **tidak** memasang versi PHP/Node.js yang belum ada dan tidak
+menimpa pilihan default operator; hanya melengkapi ekstensi dan patch versi
+yang sudah terpasang. Daftar versi + default disimpan di `settings`
+(`php_installed_versions`, `php_default_version`, `node_installed_versions`,
+`node_default_version`) karena pool PHP-FPM panel tidak boleh membaca
+`/etc/php` atau nvm langsung.
+
 ## `yp repair panel --reset-env`
 
 Kalau `.env` panel hilang/corrupt, opsi ini **regenerasi penuh** — tapi beda dengan sekadar menulis ulang `.env` baru secara naif (yang akan mengulang [bug password mismatch](Troubleshooting.md) yang pernah terjadi), langkah ini:

@@ -665,8 +665,21 @@ module_panel_write_settings() {
     local versions_csv
     versions_csv=$(IFS=,; echo "${PHP_INSTALLED_VERSIONS[*]}")
 
+    # Node.js: sama alasannya (panel tidak boleh membaca nvm langsung). Hanya
+    # bila modules/nodejs.sh ikut di-source (install.sh) - 'yp php/node ...'
+    # menyegarkan nilai ini sendiri setiap kali versi ditambah/diganti.
+    local node_csv="" node_def=""
+    if declare -F module_nodejs_installed_majors >/dev/null; then
+        node_csv=$(module_nodejs_installed_majors | paste -sd, -)
+        node_def=$(module_nodejs_current_default || true)
+    fi
+    local node_sql=""
+    if [[ "$node_csv" =~ ^[0-9,]+$ && "$node_def" =~ ^[0-9]*$ ]]; then
+        node_sql=", ('node_installed_versions', '${node_csv}'), ('node_default_version', '${node_def}')"
+    fi
+
     mysql -u root "$PANEL_APP_DB_NAME" -e \
-        "INSERT INTO settings (setting_key, setting_value) VALUES ('php_installed_versions', '${versions_csv}'), ('php_default_version', '${PHP_DEFAULT_VERSION}')
+        "INSERT INTO settings (setting_key, setting_value) VALUES ('php_installed_versions', '${versions_csv}'), ('php_default_version', '${PHP_DEFAULT_VERSION}')${node_sql}
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value);" \
         >>"$INSTALL_LOG_FILE" 2>&1 || log_warn "Gagal menyimpan daftar versi PHP ke database panel"
 

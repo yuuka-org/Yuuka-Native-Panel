@@ -49,6 +49,11 @@ final class LogService
         return self::tail('self-update', $lines);
     }
 
+    public static function runtimeTaskLog(int $lines = 200): string
+    {
+        return self::tail('runtime-task', $lines);
+    }
+
     public static function clearNginxAccess(string $domain): void
     {
         if (!Validator::domain($domain)) {

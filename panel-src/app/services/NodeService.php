@@ -8,9 +8,21 @@ final class NodeService
     /** See nginx_build_nodejs_proxy_config() - 'streaming' is what App Installer's 9Router uses. */
     private const ALLOWED_PROXY_PROFILES = ['default', 'streaming'];
 
+    /**
+     * Versi Node.js yang BENAR-BENAR terpasang (settings `node_installed_versions`,
+     * disinkronkan oleh yp/halaman Sistem). Server yang belum pernah menyinkronkan
+     * (diinstal sebelum fitur kelola-versi) jatuh ke 18/20/22 - semuanya dulu
+     * dipasang installer lama.
+     * @return string[]
+     */
     public static function allowedNodeVersions(): array
     {
-        return self::ALLOWED_NODE_VERSIONS;
+        $csv = SettingsService::get('node_installed_versions');
+        $installed = array_values(array_filter(
+            array_map('trim', explode(',', $csv)),
+            static fn (string $v): bool => in_array($v, RuntimeService::NODE_CATALOG, true)
+        ));
+        return $installed !== [] ? $installed : self::ALLOWED_NODE_VERSIONS;
     }
 
     /** @return array<int,array<string,mixed>> panel-registered apps */
@@ -128,7 +140,7 @@ final class NodeService
         if ($domain !== '' && !Validator::domain($domain)) {
             throw new InvalidArgumentException('Domain tidak valid');
         }
-        if (!in_array($nodeVersion, self::ALLOWED_NODE_VERSIONS, true)) {
+        if (!in_array($nodeVersion, self::allowedNodeVersions(), true)) {
             throw new InvalidArgumentException('Versi Node.js tidak didukung');
         }
         if (!in_array($execMode, self::ALLOWED_EXEC_MODES, true)) {
@@ -272,7 +284,7 @@ final class NodeService
         if ($app === null) {
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
         }
-        if (!in_array($nodeVersion, self::ALLOWED_NODE_VERSIONS, true)) {
+        if (!in_array($nodeVersion, self::allowedNodeVersions(), true)) {
             throw new InvalidArgumentException('Versi Node.js tidak didukung');
         }
         if (!in_array($execMode, self::ALLOWED_EXEC_MODES, true)) {

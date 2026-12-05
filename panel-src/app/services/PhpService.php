@@ -10,7 +10,8 @@ declare(strict_types=1);
  */
 final class PhpService
 {
-    private const ALL_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'];
+    /** Katalog versi yang didukung (bukan yang terpasang) - sumber untuk "Tambah versi PHP" di Sistem. */
+    public const ALL_VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4'];
 
     public static function installedVersions(): array
     {

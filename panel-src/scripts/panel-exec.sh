@@ -44,6 +44,7 @@ BACKUP_BASE="/opt/server-panel/storage/backups"
 ACME_WEBROOT="/var/www/_letsencrypt"
 INSTALLER_DIR="/opt/yuuka-installer"
 SELF_UPDATE_LOG="/opt/server-panel/storage/logs/self-update.log"
+RUNTIME_TASK_LOG="/opt/server-panel/storage/logs/runtime-task.log"
 PANEL_SSL_APPLY_LOG="/opt/server-panel/storage/logs/ssl-apply.log"
 # Mirrors modules/panel.sh's PANEL_ROOT/PANEL_POOL_SOCK exactly - this
 # script is standalone (not sourced from modules/panel.sh), so these are
@@ -1468,6 +1469,87 @@ op_installer_self_update() {
 }
 
 # ---------------------------------------------------------------------------
+# Runtime (PHP / Node.js / tool CLI) - lihat Sistem > PHP, Node.js, Tools.
+# 'runtime-status' hanya membaca (cepat, tanpa apt/nvm). 'runtime-task' menjalankan
+# 'yp php|node|tool ...' di background lewat unit systemd (apt/nvm bisa lama dan
+# pool PHP-FPM panel ikut ter-restart oleh paket PHP), nama unit tetap = lock.
+# ---------------------------------------------------------------------------
+op_runtime_status() {
+    local v list="" pkgver
+    for v in 7.4 8.0 8.1 8.2 8.3 8.4; do
+        if dpkg-query -W -f='${db:Status-Abbrev}' "php${v}-fpm" 2>/dev/null | grep -q '^ii'; then
+            list+="${list:+,}${v}"
+            pkgver=$(dpkg-query -W -f='${Version}' "php${v}-fpm" 2>/dev/null)
+            pkgver="${pkgver#*:}"
+            echo "php_v:${v}:${pkgver%%[-+~]*}"
+        fi
+    done
+    echo "php_installed:${list}"
+    local cur
+    cur=$(basename "$(readlink -f /etc/alternatives/php 2>/dev/null)" 2>/dev/null)
+    [[ "$cur" =~ ^php([0-9]+\.[0-9]+)$ ]] && echo "php_default:${BASH_REMATCH[1]}" || echo "php_default:"
+
+    local nvm_versions="${NODEAPPS_HOME}/.nvm/versions/node" d full major best nlist="" 
+    declare -A best_full=()
+    if [[ -d "$nvm_versions" ]]; then
+        for d in "$nvm_versions"/v*; do
+            [[ -d "$d" ]] || continue
+            full=$(basename "$d"); full="${full#v}"
+            major="${full%%.*}"
+            if [[ -z "${best_full[$major]:-}" ]] || [[ "$(printf '%s\n%s\n' "${best_full[$major]}" "$full" | sort -V | tail -1)" == "$full" ]]; then
+                best_full[$major]="$full"
+            fi
+        done
+        for major in $(printf '%s\n' "${!best_full[@]}" | sort -n); do
+            nlist+="${nlist:+,}${major}"
+            echo "node_v:${major}:${best_full[$major]}"
+        done
+    fi
+    echo "node_installed:${nlist}"
+    local nd=""
+    [[ -f "${NODEAPPS_HOME}/.nvm/alias/default" ]] && nd=$(tr -d 'v \n' < "${NODEAPPS_HOME}/.nvm/alias/default")
+    echo "node_default:${nd%%.*}"
+
+    local cv="" wv=""
+    [[ -x /usr/local/bin/composer ]] && cv=$(COMPOSER_ALLOW_SUPERUSER=1 /usr/local/bin/composer --version --no-ansi 2>/dev/null | sed -nE 's/^Composer (version )?([0-9][^ ]*).*/\2/p' | head -1)
+    [[ -x /usr/local/bin/wp ]] && wv=$(/usr/local/bin/wp --version --allow-root 2>/dev/null | sed -nE 's/^WP-CLI ([0-9][^ ]*).*/\1/p' | head -1)
+    echo "tool:composer:${cv}"
+    echo "tool:wp-cli:${wv}"
+    return 0
+}
+
+RE_RUNTIME_PHP_ARG='^(7\.4|8\.0|8\.1|8\.2|8\.3|8\.4|all)$'
+RE_RUNTIME_NODE_ARG='^(18|20|22|24|all)$'
+RE_RUNTIME_TOOL_ARG='^(composer|wp-cli)$'
+
+op_runtime_task_status() {
+    systemctl is-active yuuka-panel-runtime-task.service 2>/dev/null || true
+}
+
+op_runtime_task() {
+    local kind="${1:-}" action="${2:-}" arg="${3:-}"
+    case "${kind}:${action}" in
+        php:add|php:update|php:default)    require_match "$arg" "$RE_RUNTIME_PHP_ARG" "versi PHP" ;;
+        node:add|node:update|node:default) require_match "$arg" "$RE_RUNTIME_NODE_ARG" "versi Node.js" ;;
+        tool:install|tool:update|tool:remove) require_match "$arg" "$RE_RUNTIME_TOOL_ARG" "tool" ;;
+        *) fail "Aksi runtime tidak dikenal: ${kind} ${action}" ;;
+    esac
+    [[ "$action" == "add" || "$action" == "default" ]] && [[ "$arg" == "all" ]] && fail "'all' hanya untuk update"
+    [[ -x /usr/local/bin/yp ]] || fail "yp belum terpasang di /usr/local/bin - jalankan update panel dulu"
+
+    mkdir -p "$(dirname "$RUNTIME_TASK_LOG")"
+    # Nama unit tetap = lock (systemd-run menolak unit kedua selagi yang pertama
+    # aktif) - sama seperti op_installer_self_update. \$(date)/\$? di-escape agar
+    # dievaluasi di dalam bash -c saat tugas benar-benar jalan.
+    systemd-run --unit=yuuka-panel-runtime-task --collect \
+        --description="Yuuka Panel: ${kind} ${action} ${arg}" \
+        -- /bin/bash -c "export NONINTERACTIVE=1; { echo \"=== \$(date -Iseconds) yp ${kind} ${action} ${arg} dimulai ===\"; timeout 1800 /usr/local/bin/yp ${kind} ${action} ${arg}; echo \"=== \$(date -Iseconds) selesai (exit=\$?) ===\"; } >>'${RUNTIME_TASK_LOG}' 2>&1" \
+        < /dev/null \
+        || fail "Ada tugas runtime lain yang masih berjalan, atau gagal dijadwalkan"
+    echo "OK: ${kind} ${action} ${arg} dimulai di background"
+}
+
+# ---------------------------------------------------------------------------
 # Database backup / restore (mysqldump runs as root via unix_socket auth)
 # ---------------------------------------------------------------------------
 op_mysqldump_db() {
@@ -2578,6 +2660,9 @@ op_log_tail() {
         self-update)
             path="$SELF_UPDATE_LOG"
             ;;
+        runtime-task)
+            path="$RUNTIME_TASK_LOG"
+            ;;
         *) fail "Log key tidak dikenal: $logkey" ;;
     esac
 
@@ -2898,6 +2983,9 @@ case "$SUBCOMMAND" in
     ssl-manual-upload)     op_ssl_manual_upload "$@" ;;
     service-status)        op_service_status "$@" ;;
     service-restart)       op_service_restart "$@" ;;
+    runtime-status)               op_runtime_status ;;
+    runtime-task)                 op_runtime_task "$@" ;;
+    runtime-task-status)          op_runtime_task_status ;;
     installer-version-info)       op_installer_version_info ;;
     installer-check-update)       op_installer_check_update ;;
     installer-self-update)        op_installer_self_update ;;

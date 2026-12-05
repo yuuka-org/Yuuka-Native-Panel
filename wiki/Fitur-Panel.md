@@ -902,3 +902,14 @@ Pemilihan stylesheet ada di `partials/head_assets.php` (dipakai
 tema. Mode gelap/terang tetap per browser (`localStorage`), terpisah
 dari pilihan ini. Aturan untuk tampilan baru masuk ke `graphite.css`;
 `app.css` sengaja dibiarkan sebagai tema klasik.
+
+## Sistem > Versi PHP, Node.js & Tools
+
+Di bawah "Status & Restart Layanan": tambah versi PHP (7.4-8.4) atau Node.js
+(18/20/22/24) yang belum terpasang, update ke patch terbaru (satu versi atau
+semua), jadikan versi tertentu default, dan pasang/update/hapus tool CLI
+(Composer, WP-CLI). Pekerjaan berjalan di background; progres tampil di
+"Log Tugas" dan halaman memuat ulang sendiri saat selesai. Hanya satu tugas
+berjalan sekali waktu. Setelah versi PHP ditambah, langsung muncul sebagai
+pilihan di Website; versi Node.js baru di Tambah/Edit Aplikasi Node.js.
+Perintah setara via SSH: lihat `Yp-CLI.md`.

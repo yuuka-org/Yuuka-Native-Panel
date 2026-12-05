@@ -22,6 +22,8 @@ final class SettingsService
         'phpmyadmin_url',
         'php_installed_versions',
         'php_default_version',
+        'node_installed_versions',
+        'node_default_version',
         'panel_login_title',
         'panel_login_logo',
         'panel_ui_style',

@@ -102,11 +102,11 @@ main() {
     # 3.5 - so it has to come after it. Failure leaves the stock binary.
     module_openssl_run_all || log_warn "Nginx + OpenSSL 3.5 belum terpasang - Nginx memakai binary paket Ubuntu. Bisa dicoba lagi: sudo yp custom-build openssl"
 
-    print_section "6. PHP Multi-Version (PHP-FPM)"
+    print_section "6. PHP (PHP-FPM) - 1 versi awal, versi lain bisa ditambah dari panel"
     step_progress
     module_php_run_all
 
-    print_section "7. Node.js + NVM + PM2"
+    print_section "7. Node.js + NVM + PM2 - 1 versi awal, versi lain bisa ditambah dari panel"
     step_progress
     module_nodejs_run_all
 
@@ -189,7 +189,8 @@ print_summary() {
     echo -e "  ${C_BOLD}Password${C_RESET}        : ${C_CYAN}${PANEL_ADMIN_PASSWORD:-<sudah diset sebelumnya>}${C_RESET}"
     echo ""
     echo -e "  ${C_BOLD}PHP versions${C_RESET}    : ${PHP_INSTALLED_VERSIONS[*]:-none} (default: ${PHP_DEFAULT_VERSION:-N/A})"
-    echo -e "  ${C_BOLD}Node.js${C_RESET}         : 18, 20, 22 via NVM (default: ${NODE_DEFAULT_VERSION:-N/A}), dikelola PM2 (user: nodeapps)"
+    echo -e "  ${C_BOLD}Node.js${C_RESET}         : $(module_nodejs_installed_majors | paste -sd' ' -) via NVM (default: ${NODE_DEFAULT_VERSION:-N/A}), dikelola PM2 (user: nodeapps)"
+    echo -e "  ${C_DIM}Tambah/ganti versi PHP & Node.js, update, dan pasang Composer/WP-CLI: panel > Sistem (atau 'sudo yp php|node|tool ...').${C_RESET}"
     echo -e "  ${C_BOLD}Deployment mode${C_RESET} : ${PANEL_DEPLOYMENT_MODE}"
     echo ""
     echo -e "  ${C_BOLD}Direktori panel${C_RESET} : ${PANEL_ROOT}"

@@ -130,5 +130,9 @@ else
     log_warn "Perintah 'yp' belum tersedia di PATH - lewati repair otomatis. Jalankan 'sudo bash update.sh' sekali lagi, atau 'sudo yp repair panel' manual."
 fi
 
+# Menyegarkan daftar versi PHP/Node.js terpasang (+ default) di settings panel -
+# server yang diinstal sebelum fitur kelola-versi ada belum punya nilai Node.js-nya.
+command_exists yp && yp php sync || true
+
 log_ok "Update selesai - OpenSSL, Nginx, PHP-FPM, phpMyAdmin, Terminal, SSL, dan Panel sudah direbuild otomatis."
 command_exists yp && yp version

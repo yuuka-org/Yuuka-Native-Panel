@@ -3,7 +3,11 @@
 # php.sh - Install multiple parallel PHP-FPM versions with common extensions
 # ==============================================================================
 
+# Katalog versi yang DIDUKUNG - bukan daftar yang dipasang. Instalasi baru hanya
+# memasang SATU versi (PHP_INITIAL_VERSION); versi lain ditambah belakangan dari
+# panel (Sistem > PHP) atau 'sudo yp php add <versi>'.
 PHP_VERSIONS=("7.4" "8.0" "8.1" "8.2" "8.3" "8.4")
+PHP_INITIAL_VERSION="8.3"
 PHP_EXTENSIONS=(bcmath curl fpm gd intl mbstring mysql opcache readline soap sqlite3 xml zip)
 PHP_OPTIONAL_EXTENSIONS=(redis imagick)
 PHP_INSTALLED_VERSIONS=()
@@ -393,6 +397,40 @@ module_php_php2shell_mitigate() {
     return 0
 }
 
+# Versi PHP CLI default saat ini, dibaca dari update-alternatives ("8.3"), atau kosong.
+module_php_current_default() {
+    local target
+    target=$(readlink -f /etc/alternatives/php 2>/dev/null) || return 1
+    target=$(basename "$target")
+    [[ "$target" =~ ^php([0-9]+\.[0-9]+)$ ]] || return 1
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# Versi yang terpasang (php-fpm-nya ada), satu per baris, urut naik.
+module_php_installed_list() {
+    module_php_detect_installed_versions | sort -V
+}
+
+module_php_set_default() {
+    local version="$1"
+    if [[ ! " ${PHP_VERSIONS[*]} " =~ " ${version} " ]]; then
+        log_error "Versi PHP tidak dikenal: ${version}"
+        return 1
+    fi
+    if ! pkg_installed "php${version}-fpm" || [[ ! -x "/usr/bin/php${version}" ]]; then
+        log_error "PHP ${version} belum terpasang - tambahkan dulu."
+        return 1
+    fi
+    if ! update-alternatives --set php "/usr/bin/php${version}" >>"$INSTALL_LOG_FILE" 2>&1; then
+        log_error "update-alternatives gagal mengganti php ke ${version}"
+        return 1
+    fi
+    PHP_DEFAULT_VERSION="$version"
+    export PHP_DEFAULT_VERSION
+    log_ok "PHP CLI default: ${version}"
+    state_mark "php:default_selected"
+}
+
 module_php_select_default() {
     log_step "Memilih versi PHP default"
 
@@ -401,35 +439,87 @@ module_php_select_default() {
         return 0
     fi
 
-    echo -e "${C_DIM}Versi PHP yang terinstall: ${PHP_INSTALLED_VERSIONS[*]}${C_RESET}"
-    local recommended="${PHP_INSTALLED_VERSIONS[-1]}"
-    ask PHP_DEFAULT_VERSION "Pilih versi PHP default untuk CLI & phpMyAdmin" "$recommended"
-
-    if [[ ! " ${PHP_INSTALLED_VERSIONS[*]} " =~ " ${PHP_DEFAULT_VERSION} " ]]; then
-        log_warn "Versi ${PHP_DEFAULT_VERSION} tidak valid, menggunakan ${recommended}"
-        PHP_DEFAULT_VERSION="$recommended"
+    # Satu versi = otomatis default. Banyak versi: pilihan yang SUDAH ada
+    # (dari panel / yp php default) dipertahankan - update.sh tidak boleh
+    # menimpa pilihan operator tiap kali dijalankan.
+    local chosen current
+    current=$(module_php_current_default || true)
+    if [[ ${#PHP_INSTALLED_VERSIONS[@]} -eq 1 ]]; then
+        chosen="${PHP_INSTALLED_VERSIONS[0]}"
+    elif [[ -n "$current" && " ${PHP_INSTALLED_VERSIONS[*]} " =~ " ${current} " ]]; then
+        chosen="$current"
+    else
+        echo -e "${C_DIM}Versi PHP yang terinstall: ${PHP_INSTALLED_VERSIONS[*]}${C_RESET}"
+        local recommended="${PHP_INSTALLED_VERSIONS[-1]}"
+        ask chosen "Pilih versi PHP default untuk CLI & phpMyAdmin" "$recommended"
+        if [[ ! " ${PHP_INSTALLED_VERSIONS[*]} " =~ " ${chosen} " ]]; then
+            log_warn "Versi ${chosen} tidak valid, menggunakan ${recommended}"
+            chosen="$recommended"
+        fi
     fi
 
-    update-alternatives --set php "/usr/bin/php${PHP_DEFAULT_VERSION}" >>"$INSTALL_LOG_FILE" 2>&1 || true
+    module_php_set_default "$chosen" || true
+    PHP_DEFAULT_VERSION="$chosen"
     export PHP_DEFAULT_VERSION
-    log_ok "PHP CLI default: ${PHP_DEFAULT_VERSION}"
-    state_mark "php:default_selected"
+}
+
+# Tambah satu versi PHP (dari panel / 'yp php add'): repo -> paket + ekstensi ->
+# hardening php2shell -> restart. Tidak mengubah default.
+module_php_add_version() {
+    local version="$1"
+    if [[ ! " ${PHP_VERSIONS[*]} " =~ " ${version} " ]]; then
+        log_error "Versi PHP tidak didukung: ${version} (pilihan: ${PHP_VERSIONS[*]})"
+        return 1
+    fi
+    if pkg_installed "php${version}-fpm"; then
+        log_ok "PHP ${version} sudah terpasang"
+        return 0
+    fi
+    module_php_add_repo
+    PHP_INSTALLED_VERSIONS=()
+    module_php_install_version "$version" || { log_error "Gagal memasang PHP ${version}"; return 1; }
+    module_php_php2shell_mitigate "$version"
+    log_ok "PHP ${version} terpasang. Sekarang bisa dipilih saat membuat/mengedit Website."
+}
+
+# Update paket PHP yang terpasang (patch terbaru dari repo): satu versi, atau semua.
+module_php_update_versions() {
+    local target="${1:-all}" versions=()
+    if [[ "$target" == "all" ]]; then
+        mapfile -t versions < <(module_php_installed_list)
+    else
+        pkg_installed "php${target}-fpm" || { log_error "PHP ${target} belum terpasang"; return 1; }
+        versions=("$target")
+    fi
+    [[ ${#versions[@]} -gt 0 ]] || { log_error "Tidak ada PHP yang terpasang"; return 1; }
+    module_php_php2shell_mitigate "${versions[@]}"
 }
 
 module_php_run_all() {
-    log_step "Install PHP-FPM (multi-versi paralel)"
+    log_step "Install PHP-FPM"
     module_php_add_repo
 
+    PHP_INSTALLED_VERSIONS=()
     local v
-    for v in "${PHP_VERSIONS[@]}"; do
-        if state_has "php:installed:${v}" && pkg_installed "php${v}-fpm"; then
-            log_ok "PHP ${v} sudah terinstall sebelumnya, lewati"
-            PHP_INSTALLED_VERSIONS+=("$v")
-            module_php_ensure_extensions "$v"
-            continue
+    while IFS= read -r v; do
+        [[ -n "$v" ]] || continue
+        log_ok "PHP ${v} sudah terinstall, lewati"
+        PHP_INSTALLED_VERSIONS+=("$v")
+        state_mark "php:installed:${v}"
+        module_php_ensure_extensions "$v"
+    done < <(module_php_installed_list)
+
+    # Server baru: pasang SATU versi saja. Server yang sudah punya PHP tidak
+    # pernah diisi versi lain oleh update.sh - menambah versi adalah pilihan operator.
+    if [[ ${#PHP_INSTALLED_VERSIONS[@]} -eq 0 ]]; then
+        local initial="$PHP_INITIAL_VERSION"
+        ask initial "Versi PHP yang dipasang saat instalasi (versi lain bisa ditambah nanti dari panel: Sistem)" "$PHP_INITIAL_VERSION"
+        if [[ ! " ${PHP_VERSIONS[*]} " =~ " ${initial} " ]]; then
+            log_warn "Versi ${initial} tidak didukung, memakai ${PHP_INITIAL_VERSION}"
+            initial="$PHP_INITIAL_VERSION"
         fi
-        module_php_install_version "$v" || true
-    done
+        module_php_install_version "$initial" || true
+    fi
 
     if [[ ${#PHP_INSTALLED_VERSIONS[@]} -eq 0 ]]; then
         die "Tidak ada satupun versi PHP yang berhasil diinstall. Periksa koneksi internet / repository."

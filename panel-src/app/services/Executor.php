@@ -25,6 +25,7 @@ final class Executor
         'ninerouter-install', 'hermes-install', 'hermes-config',
         'certbot-issue', 'certbot-remove', 'panel-ssl-issue', 'ssl-manual-upload',
         'service-status', 'service-restart',
+        'runtime-status', 'runtime-task', 'runtime-task-status',
         'installer-version-info', 'installer-check-update',
         'installer-self-update', 'installer-self-update-status',
         'mysqldump-db', 'mysql-restore-db',
