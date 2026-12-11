@@ -558,6 +558,16 @@ $jsCsrfToken = json_encode(Csrf::token());
 // Mirrors modules/terminal.sh's TERMINAL_WWW_BASE/TERMINAL_NODEAPPS_BASE -
 // only used to build the Terminal popup's starting directory (see
 // fmAbsolutePath below), never for anything path-security-relevant.
+// Prefix URL Terminal (args 2 & 3: user panel + hostname untuk prompt) -
+// arg pertama (folder awal) ditambahkan di fmOpenTerminal. Peta versi
+// PHP/Node.js per project disinkronkan di sini supaya Terminal dari File
+// Manager langsung memakai versi project ini.
+$jsTerminalUrlTail = '""';
+if ($canTerminal) {
+    TerminalService::syncRuntimeMap();
+    $tail = substr(TerminalService::url(''), strlen('/terminal/?arg='));
+    $jsTerminalUrlTail = json_encode($tail);
+}
 $jsTerminalBase = json_encode(match (true) {
     $scope === 'website' => "/var/www/{$name}",
     $scope === 'www' => '/var/www',
@@ -1069,7 +1079,7 @@ include __DIR__ . '/partials/header.php';
   if (!el) { return; }
   window.fmOpenTerminal = function (absPath) {
     var frame = document.getElementById('fmTerminalFrame');
-    if (frame) { frame.src = '/terminal/?arg=' + encodeURIComponent(absPath); }
+    if (frame) { frame.src = '/terminal/?arg=' + encodeURIComponent(absPath) + <?= $jsTerminalUrlTail ?>; }
     if (typeof bootstrap !== 'undefined') { bootstrap.Modal.getOrCreateInstance(el).show(); }
   };
   // ttyd's own bundled frontend (not panel code) sets window.onbeforeunload

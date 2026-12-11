@@ -46,6 +46,36 @@ Dari header komentar file itu sendiri (`panel-src/scripts/panel-exec.sh:10-22`) 
   aplikasi dulu membuat viewer log menampilkan `/etc/shadow` dan rotasi
   log mengosongkannya. Sebagai user pemilik folder, symlink seperti itu
   hanya menjangkau file yang memang bisa diakses user tersebut.
+- **Konten user tidak pernah disentuh sebagai root.** Semua operasi File
+  Manager (`files-*`), git clone/pull/status, backup/restore tar, project
+  clone, deploy PM2, dan installer 9router/hermes berjalan sebagai pemilik
+  folder (`www-data` untuk `/var/www`, `nodeapps` untuk
+  `/home/nodeapps/apps`). Logika sisi-user ditulis sebagai fungsi `u_*`
+  dan dijalankan dengan `run_fn_as <user> u_fungsi args...`. Root hanya
+  memvalidasi path, lalu menyerahkan pekerjaannya.
+  - Salin/pindah lintas pemilik (website ↔ aplikasi Node.js) memakai pipa
+    `tar`. Sisi sumber membaca sebagai pemiliknya, sisi tujuan menulis
+    sebagai pemiliknya.
+  - Git berjalan sebagai pemilik situs. Hook atau `core.fsmonitor` di
+    `.git` yang bisa ditulis `www-data` tidak bisa lagi dijalankan sebagai
+    root.
+  - Arsip backup dan dump database ditulis dan dibaca oleh user `panel`.
+    Symlink yang ditanam di `storage/backups` tidak bisa membuat root
+    menimpa file sistem.
+  - Restore hanya mengekstrak anggota arsip milik situs itu, sebagai
+    pemilik situs, dengan `--no-same-owner --no-same-permissions`.
+  - Root hanya membuat **folder kosong** level-teratas (folder situs baru
+    di `/var/www` yang milik root, atau `/var/www/.trash`), lalu langsung
+    `chown` ke pemiliknya. Karena itu tambah, hapus, atau rename langsung
+    di `/var/www` lewat mode "Jelajahi semua" ditolak. Kelola lewat menu
+    Website atau Node.js.
+  - Yang masih butuh root hanya file sistem: vhost/snippet Nginx,
+    sertifikat, `/etc/cron.d`, `systemctl`, `certbot`, dan instalasi
+    plugin oleh admin.
+- Sertifikat fallback (self-signed, untuk domain yang sertifikat Let's
+  Encrypt-nya belum terbit) memakai `CN=localhost`, bukan nama yang
+  mengidentifikasi panel. Sertifikat lama `CN=yuuka-default` dibuat ulang
+  otomatis.
 
 ## Alur Privilege Bridge
 

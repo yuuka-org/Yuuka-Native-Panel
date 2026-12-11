@@ -731,6 +731,33 @@ Dua mode scope:
   belum terdaftar sebagai website/app di panel. Dipilih dari sidebar tanpa
   perlu klik website/app tertentu dulu.
 
+**Berjalan sebagai pemilik, bukan root**: semua aksi File Manager dijalankan
+sebagai `www-data` (website) atau `nodeapps` (aplikasi Node.js). Salin atau
+pindah antara website dan aplikasi Node.js tetap bisa; tiap sisi berjalan
+sebagai pemiliknya sendiri. `/var/www` sendiri milik root, jadi di mode
+Jelajahi Semua **membuat, menghapus, atau rename langsung di `/var/www`
+ditolak**. Buat atau hapus situs lewat menu Website / Node.js.
+
+**Terminal dari File Manager**: prompt tampil sebagai
+`<user panel>@<hostname>` (bukan `panelterm@localhost`). Kalau hostname
+server masih `localhost`, domain panel yang dipakai. `php` dan `node`
+otomatis mengikuti versi project folder yang sedang dibuka:
+
+- Website PHP 8.4 → `php` = 8.4.
+- Aplikasi Node.js 20 → `node` = 20.
+- Project PHP + Node.js → keduanya. Website dan aplikasi dianggap satu
+  project kalau domainnya sama, atau salah satu foldernya berada di dalam
+  yang lain.
+- Tanpa pengaturan → `.php-version` / `.nvmrc` / `.node-version` di
+  folder project, lalu default server.
+
+Versi aktif tampil di prompt, misalnya `admin@server:/var/www/toko (php 8.4 · node 20)$`.
+Kalau versi yang diset belum terpasang, prompt menyebutnya dan default
+server yang dipakai. Peta versi ditulis ke
+`/etc/yuuka-panel/terminal/runtime.map` setiap kali halaman Terminal / File
+Manager dibuka dan ada yang berubah. Rcfile-nya ada di
+`/etc/yuuka-panel/terminal/bashrc`, dikelola `modules/terminal.sh`.
+
 **Proteksi khusus mode Jelajahi Semua**: hapus dan rename **ditolak** untuk
 entri level-teratas (folder website/app itu sendiri) — mencegah situs
 terhapus lewat File Manager tanpa lewat alur "Hapus Website"/"Hapus

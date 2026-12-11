@@ -4,6 +4,9 @@ require __DIR__ . '/../bootstrap.php';
 Auth::requireLogin();
 Rbac::require('terminal.access');
 
+TerminalService::syncRuntimeMap();
+$terminalUrl = TerminalService::url(TerminalService::WWW_BASE);
+
 $pageTitle = 'Terminal';
 include __DIR__ . '/partials/header.php';
 ?>
@@ -17,7 +20,7 @@ include __DIR__ . '/partials/header.php';
 
 <div class="card stat-card">
   <div class="card-body p-0">
-    <iframe id="terminalFrame" src="/terminal/" style="width:100%; height:75vh; border:0; border-radius:0.9rem;" title="Terminal"></iframe>
+    <iframe id="terminalFrame" src="<?= e($terminalUrl) ?>" style="width:100%; height:75vh; border:0; border-radius:0.9rem;" title="Terminal"></iframe>
   </div>
 </div>
 

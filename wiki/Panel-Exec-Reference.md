@@ -62,8 +62,8 @@ Setiap pemanggilan (sukses maupun ditolak) dicatat ke
 | `port-check` | `<port>` | – | Cek port sedang listening atau bebas (`ss -ltn`) |
 | `files-list` | `<scope>` `<name>` `[relpath]` | – | List isi direktori (NUL-delimited: `type`, `size`, `mtime`, `mode`, `name`) |
 | `files-read` | `<scope>` `<name>` `<relpath>` | – | Baca isi file mentah (raw output, tidak di-`trim()`) |
-| `files-write` | `<scope>` `<name>` `<relpath>` | isi file | Tulis file, chown ke pemilik scope |
-| `files-mkdir` | `<scope>` `<name>` `<relpath>` | – | `mkdir -p`, chown |
+| `files-write` | `<scope>` `<name>` `<relpath>` | isi file | Tulis file **sebagai pemilik scope** (`www-data`/`nodeapps`). File sementara di folder yang sama lalu `mv` atomik; mode file lama dipertahankan |
+| `files-mkdir` | `<scope>` `<name>` `<relpath>` | – | `mkdir -p` sebagai pemilik scope |
 | `files-delete` | `<scope>` `<name>` `<relpath>` `[orphan-confirmed]` | – | Soft-delete — dipindah ke `.trash/` di dalam scope, bukan `rm -rf` langsung |
 | `files-rename` | `<scope>` `<name>` `<relpath>` `<newbasename>` `[orphan-confirmed]` | – | Rename dalam direktori yang sama saja |
 | `files-extract-zip` | `<scope>` `<name>` `[relpath]` | isi ZIP | Ekstrak ZIP yang baru di-upload (belum pernah jadi file fisik) ke folder tujuan, dengan pengecekan zip-slip |
@@ -78,10 +78,11 @@ Setiap pemanggilan (sukses maupun ditolak) dicatat ke
 | `files-trash-empty` | `<scope>` `<name>` | – | Kosongkan seluruh Recycle Bin scope tsb |
 | `backup-tar-website` | `<domain>` `<outfile>` | – | `tar czf` folder website ke `storage/backups` |
 | `backup-tar-nodeapp` | `<app>` `<outfile>` | – | `tar czf` folder aplikasi Node.js |
-| `restore-tar-website` | `<infile>` `<domain>` | – | Extract tar ke `/var/www`, chown `www-data` |
-| `restore-tar-nodeapp` | `<infile>` `<app>` | – | Extract tar ke `/home/nodeapps/apps`, chown `nodeapps` |
+| `restore-tar-website` | `<infile>` `<domain>` | – | Arsip dibaca sebagai `panel`, lalu diekstrak sebagai `www-data` (hanya anggota `<domain>/`, `--no-same-owner`) |
+| `restore-tar-nodeapp` | `<infile>` `<app>` | – | Sama, diekstrak sebagai `nodeapps` |
 | `backup-upload-s3` | `<filename>` | JSON `{"endpoint","region","bucket","prefix","access_key","secret_key"}` | Upload satu file backup (sudah ada di `storage/backups`) ke storage S3-compatible (AWS S3 atau Backblaze B2 via `--endpoint-url`) pakai `aws s3 cp`. Kredensial hanya lewat stdin/env var proses `aws`, tidak pernah lewat argv/log |
 | `backup-upload-gdrive` | `<filename>` | JSON `{"token","client_id","client_secret","folder_id","prefix"}` | Upload satu file backup ke Google Drive pakai `rclone copyto`. `token` adalah hasil `rclone authorize "drive"` yang dijalankan admin sendiri (panel tidak melakukan alur OAuth). Config rclone dibuat di file sementara per-panggilan lalu langsung dihapus setelah upload |
+| `terminal-runtime-map` | – | baris `<path>\t<php>\t<node>` | Tulis `/etc/yuuka-panel/terminal/runtime.map` (644): versi PHP / Node.js per folder project untuk Terminal. Path wajib di bawah `/var/www/` atau `/home/nodeapps/apps/`, PHP `X.Y`, Node mayor saja; satu baris tidak valid = seluruh peta ditolak |
 | `cron-write` | `<jobid>` (`panel-<id>`) | isi file cron | Tulis `/etc/cron.d/<jobid>` |
 | `cron-delete` | `<jobid>` | – | Hapus file cron |
 | `log-tail` | `<logkey>` `[lines]` | – | Tail log, whitelist logkey, maks 2000 baris |

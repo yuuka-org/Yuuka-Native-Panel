@@ -3319,6 +3319,46 @@ op_backup_upload_gdrive() {
 }
 
 # ---------------------------------------------------------------------------
+# Terminal runtime map - which PHP/Node.js version the in-panel Terminal
+# uses per project folder (read by /etc/yuuka-panel/terminal/bashrc inside
+# the sandbox; /etc is bind-mounted read-only there). stdin: one entry per
+# line, "<abs path>\t<php version or empty>\t<node major or empty>".
+# Every line is validated; the file is root-owned 644 (data only, never
+# executed - the rcfile only compares the path and checks the versions
+# against the same patterns again).
+# ---------------------------------------------------------------------------
+TERMINAL_RUNTIME_MAP="/etc/yuuka-panel/terminal/runtime.map"
+
+op_terminal_runtime_map() {
+    local tmp line path php node count=0
+    tmp=$(mktemp)
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" ]] && continue
+        (( count < 2000 )) || { rm -f "$tmp"; fail "Terlalu banyak entri runtime"; }
+        # Manual split: read with IFS=$'\t' would merge an empty middle
+        # column (tab is IFS whitespace).
+        [[ "$line" == *$'\t'*$'\t'* ]] || { rm -f "$tmp"; fail "Format entri runtime tidak valid"; }
+        path="${line%%$'\t'*}"; line="${line#*$'\t'}"
+        php="${line%%$'\t'*}"; node="${line#*$'\t'}"
+        [[ "$path" =~ ^/[A-Za-z0-9._@+/-]{1,255}$ ]] || { rm -f "$tmp"; fail "Path runtime tidak valid"; }
+        case "/${path}/" in */../*|*/./*) rm -f "$tmp"; fail "Path runtime tidak valid" ;; esac
+        case "$path" in
+            "${WWW_BASE}"/?*|"${NODEAPPS_BASE}"/?*) ;;
+            *) rm -f "$tmp"; fail "Path runtime di luar folder project: $path" ;;
+        esac
+        [[ -z "$php" || "$php" =~ ^[0-9]{1,2}\.[0-9]{1,2}$ ]] || { rm -f "$tmp"; fail "Versi PHP tidak valid: $php"; }
+        [[ -z "$node" || "$node" =~ $RE_NODE_VERSION ]] || { rm -f "$tmp"; fail "Versi Node.js tidak valid: $node"; }
+        printf '%s\t%s\t%s\n' "${path%/}" "$php" "$node" >> "$tmp"
+        count=$(( count + 1 ))
+    done
+    # 755 on both levels: panelterm (sandbox) must be able to traverse.
+    install -d -m 755 /etc/yuuka-panel "$(dirname "$TERMINAL_RUNTIME_MAP")"
+    chmod 644 "$tmp"
+    mv -f -- "$tmp" "$TERMINAL_RUNTIME_MAP"
+    echo "OK: ${count} entri runtime terminal"
+}
+
+# ---------------------------------------------------------------------------
 # Cron job files - written as discrete /etc/cron.d/ files (one per job id),
 # never by editing a shared crontab in place.
 # ---------------------------------------------------------------------------
@@ -3760,6 +3800,7 @@ case "$SUBCOMMAND" in
     backup-upload-gdrive)  op_backup_upload_gdrive "$@" ;;
     restore-tar-website)   op_restore_tar_website "$@" ;;
     restore-tar-nodeapp)   op_restore_tar_nodeapp "$@" ;;
+    terminal-runtime-map)  op_terminal_runtime_map "$@" ;;
     cron-write)            op_cron_write "$@" ;;
     cron-delete)           op_cron_delete "$@" ;;
     log-tail)              op_log_tail "$@" ;;

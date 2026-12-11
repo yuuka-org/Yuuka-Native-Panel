@@ -269,6 +269,151 @@ module_terminal_apply_acls() {
 # run in the Terminal, and something like `npm install` (many registry
 # lookups, each retried with backoff) can look like it "runs forever"
 # rather than failing fast.
+# ---------------------------------------------------------------------------
+# Shell rcfile for the Terminal (read-only inside the sandbox via the /etc
+# bind): prompt <panel user>@<hostname> instead of panelterm@localhost, and
+# per-project PHP/Node.js versions from /etc/yuuka-panel/terminal/
+# runtime.map (written by the panel - panel-exec.sh terminal-runtime-map).
+# ---------------------------------------------------------------------------
+TERMINAL_RCFILE="/etc/yuuka-panel/terminal/bashrc"
+
+module_terminal_write_rcfile() {
+    install -d -m 755 /etc/yuuka-panel /etc/yuuka-panel/terminal
+    if write_file_if_changed "$TERMINAL_RCFILE" <<'YP_BASHRC_EOF'
+# Dikelola Yuuka Panel (modules/terminal.sh) - jangan diedit manual,
+# ditimpa saat update. rcfile shell Terminal di panel (di dalam sandbox bwrap).
+#
+#  - Prompt: <user panel>@<hostname> (dikirim panel lewat URL ttyd, disaring
+#    ke [A-Za-z0-9._-] di sini), bukan panelterm@localhost.
+#  - Versi PHP / Node.js mengikuti project tempat folder aktif berada
+#    (/etc/yuuka-panel/terminal/runtime.map, ditulis panel dari pengaturan
+#    website/aplikasi). Project PHP + Node.js mendapat keduanya. Tanpa
+#    pengaturan: .php-version / .nvmrc / .node-version di folder project,
+#    lalu default server.
+
+[ -f /etc/bash.bashrc ] && . /etc/bash.bashrc
+
+if [ -s "${NVM_DIR:-}/nvm.sh" ]; then
+    . "$NVM_DIR/nvm.sh"
+fi
+
+YP_USER="${YP_USER//[^A-Za-z0-9._-]/}"
+YP_HOST="${YP_HOST//[^A-Za-z0-9._-]/}"
+YP_USER="${YP_USER:0:64}"
+YP_HOST="${YP_HOST:0:253}"
+[ -n "$YP_USER" ] || YP_USER="$(id -un 2>/dev/null)"
+[ -n "$YP_HOST" ] || YP_HOST="$(hostname 2>/dev/null)"
+
+__YP_MAP=/etc/yuuka-panel/terminal/runtime.map
+__YP_BIN=/tmp/.yp-bin
+__YP_BASE_PATH="$PATH"
+__YP_LAST=""
+__YP_RT=""
+
+# Versi node "20" -> folder nvm v20.x.y terbaru yang terpasang.
+__yp_node_bin() {
+    local want="${1#v}" d best="" bestv="" v
+    [ -n "$want" ] && [ -d "${NVM_DIR:-/nonexistent}/versions/node" ] || return 1
+    for d in "$NVM_DIR"/versions/node/v"$want" "$NVM_DIR"/versions/node/v"$want".*; do
+        [ -x "$d/bin/node" ] || continue
+        v="${d##*/v}"
+        if [ -z "$bestv" ] || [ "$(printf '%s\n%s\n' "$bestv" "$v" | sort -V | tail -n1)" = "$v" ]; then
+            bestv="$v"; best="$d/bin"
+        fi
+    done
+    [ -n "$best" ] && printf '%s' "$best"
+}
+
+# Cari berkas versi (.php-version, .nvmrc, ...) dari folder aktif ke atas,
+# berhenti di root project ($2).
+__yp_find_up() {
+    local name="$1" stop="$2" dir="$PWD"
+    while :; do
+        if [ -f "$dir/$name" ]; then
+            head -c 32 -- "$dir/$name" | tr -d ' \r\n'
+            return 0
+        fi
+        [ "$dir" = "$stop" ] || [ "$dir" = "/" ] || [ -z "$dir" ] && return 1
+        dir="${dir%/*}"; [ -n "$dir" ] || dir=/
+    done
+}
+
+__yp_runtime() {
+    [ "$PWD" = "$__YP_LAST" ] && return 0
+    __YP_LAST="$PWD"
+
+    local php="" node="" root="" best=0 line p rest v1 v2
+    if [ -r "$__YP_MAP" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            p="${line%%$'\t'*}"; rest="${line#*$'\t'}"
+            v1="${rest%%$'\t'*}"; v2="${rest#*$'\t'}"
+            [ -n "$p" ] || continue
+            case "$PWD/" in
+                "$p"/*)
+                    if [ "${#p}" -gt "$best" ]; then
+                        best=${#p}; root="$p"; php="$v1"; node="$v2"
+                    fi ;;
+            esac
+        done < "$__YP_MAP"
+    fi
+
+    # Root project tanpa entri di peta: /var/www/<site> atau
+    # /home/nodeapps/apps/<app> - tetap dipakai untuk mencari berkas versi.
+    if [ -z "$root" ]; then
+        case "$PWD/" in
+            /var/www/?*) p="${PWD#/var/www/}"; root="/var/www/${p%%/*}" ;;
+            /home/nodeapps/apps/?*) p="${PWD#/home/nodeapps/apps/}"; root="/home/nodeapps/apps/${p%%/*}" ;;
+        esac
+    fi
+    if [ -n "$root" ]; then
+        [ -n "$php" ] || php="$(__yp_find_up .php-version "$root")"
+        [ -n "$node" ] || node="$(__yp_find_up .nvmrc "$root")"
+        [ -n "$node" ] || node="$(__yp_find_up .node-version "$root")"
+    fi
+    case "$php" in [0-9]*.[0-9]*) php="${php%%[!0-9.]*}" ;; *) php="" ;; esac
+    node="${node#v}"; node="${node%%.*}"
+    case "$node" in ''|*[!0-9]*) node="" ;; esac
+
+    local path="$__YP_BASE_PATH" nbin
+    __YP_RT=""
+    local t
+    for t in php phpize php-config; do rm -f -- "$__YP_BIN/$t" 2>/dev/null; done
+    if [ -n "$php" ] && [ -x "/usr/bin/php$php" ]; then
+        mkdir -p -- "$__YP_BIN" 2>/dev/null
+        for t in php phpize php-config; do
+            [ -x "/usr/bin/$t$php" ] && ln -sf -- "/usr/bin/$t$php" "$__YP_BIN/$t" 2>/dev/null
+        done
+        path="$__YP_BIN:$path"
+        __YP_RT="php $php"
+    elif [ -n "$php" ]; then
+        __YP_RT="php $php belum terpasang - pakai default"
+    fi
+    if [ -n "$node" ] && nbin="$(__yp_node_bin "$node")"; then
+        path="$nbin:$path"
+        export NVM_BIN="$nbin"
+        __YP_RT="${__YP_RT:+$__YP_RT · }node $node"
+    elif [ -n "$node" ]; then
+        __YP_RT="${__YP_RT:+$__YP_RT · }node $node belum terpasang - pakai default"
+    fi
+    export PATH="$path"
+    hash -r
+}
+
+__yp_prompt() {
+    __yp_runtime
+    __YP_RT_SHOW="${__YP_RT:+ ($__YP_RT)}"
+}
+
+PROMPT_COMMAND="__yp_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
+# \w would show /var/www (HOME in the sandbox) as "~" - full path instead.
+PS1='\[\e[1;32m\]${YP_USER}@${YP_HOST}\[\e[0m\]:\[\e[1;34m\]${PWD}\[\e[0;33m\]${__YP_RT_SHOW}\[\e[0m\]\$ '
+YP_BASHRC_EOF
+    then
+        log_ok "rcfile Terminal diperbarui: ${TERMINAL_RCFILE}"
+    fi
+    chmod 644 "$TERMINAL_RCFILE"
+}
+
 module_terminal_systemd_unit() {
     log_step "Konfigurasi service ttyd (Terminal di Panel)"
 
@@ -277,7 +422,8 @@ module_terminal_systemd_unit() {
     bwrap_bin=$(command -v bwrap)
     ttyd_bin=$(command -v ttyd)
 
-    write_file_if_changed "$unit_file" <<EOF
+    local unit_changed=0
+    write_file_if_changed "$unit_file" <<EOF && unit_changed=1
 [Unit]
 Description=Yuuka Panel - Terminal (ttyd + bwrap, dibatasi ke ${TERMINAL_WWW_BASE} dan ${TERMINAL_NODEAPPS_BASE})
 After=network.target
@@ -296,7 +442,7 @@ ExecStart=${ttyd_bin} -i 127.0.0.1 -p ${TERMINAL_PORT} -b /terminal -W -O -a ${b
     --unshare-all --share-net --die-with-parent \\
     --clearenv --setenv HOME ${TERMINAL_WWW_BASE} --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin --setenv TERM xterm-256color --setenv LANG C.UTF-8 \\
     --setenv NVM_DIR ${TERMINAL_NODEAPPS_HOME}/.nvm --setenv NPM_CONFIG_CACHE /tmp/npm-cache \\
-    bash -c 'if [ -n "\$1" ]; then cd -- "\$1" 2>/dev/null || true; fi; [ -s "\$NVM_DIR/nvm.sh" ] && . "\$NVM_DIR/nvm.sh"; exec bash' bash
+    bash -c 'if [ -n "\$1" ]; then cd -- "\$1" 2>/dev/null || true; fi; export YP_USER="\$2" YP_HOST="\$3"; if [ -r ${TERMINAL_RCFILE} ]; then exec bash --rcfile ${TERMINAL_RCFILE} -i; fi; [ -s "\$NVM_DIR/nvm.sh" ] && . "\$NVM_DIR/nvm.sh"; exec bash' bash
 Restart=on-failure
 RestartSec=2
 
@@ -306,6 +452,11 @@ EOF
 
     systemctl daemon-reload
     service_enable_now "$TERMINAL_SYSTEMD_UNIT"
+    # A changed ExecStart only applies after a restart (open Terminal
+    # sessions reconnect on their own).
+    if (( unit_changed )); then
+        systemctl restart "$TERMINAL_SYSTEMD_UNIT" 2>/dev/null || true
+    fi
 
     state_mark "terminal:systemd_configured"
 }
@@ -428,6 +579,7 @@ module_terminal_run_all() {
     module_terminal_check_userns
     module_terminal_create_user
     module_terminal_apply_acls
+    module_terminal_write_rcfile
     module_terminal_systemd_unit
     module_terminal_generate_nginx
 }
