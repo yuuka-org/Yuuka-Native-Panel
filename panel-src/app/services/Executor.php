@@ -19,7 +19,7 @@ final class Executor
     private const WHITELIST = [
         'nginx-test', 'nginx-reload', 'nginx-write-config', 'nginx-enable',
         'nginx-disable', 'nginx-delete', 'nginx-write-ratelimit-zones',
-        'pm2-deploy', 'pm2-start', 'pm2-stop', 'pm2-restart', 'pm2-reload', 'pm2-delete',
+        'pm2-deploy', 'pm2-ecosystem-read', 'pm2-start', 'pm2-stop', 'pm2-restart', 'pm2-reload', 'pm2-delete',
         'pm2-jlist', 'pm2-restart-all', 'pm2-describe', 'pm2-logs', 'pm2-logs-size', 'pm2-logs-tail',
         'pm2-logs-list', 'pm2-logs-read-archive', 'pm2-flush', 'pm2-reset', 'pm2-save',
         'ninerouter-install', 'hermes-install', 'hermes-config',

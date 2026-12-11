@@ -531,8 +531,20 @@ rotate_pm2_log() {
     : > "$live_log"
 }
 
+# Prints the "name" of every entry in an app's ecosystem.config.cjs, one
+# per line - the main app plus any worker/extra processes
+# (nodejs_build_ecosystem_config() writes them as additional apps[] entries).
+ecosystem_app_names() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write([].concat(c.apps||[]).map(function(a){return String(a&&a.name||String())}).join(String.fromCharCode(10)))' '${file}'" 2>/dev/null || true
+}
+
 op_pm2_deploy() {
-    local app="$1" node_version="${2:-}" build_command="${3:-}"
+    # $4 (optional): comma-separated PM2 names to remove as well - workers
+    # the panel just deleted/disabled, which are therefore no longer in the
+    # new ecosystem file and would otherwise keep running orphaned.
+    local app="$1" node_version="${2:-}" build_command="${3:-}" extra_delete="${4:-}"
     require_match "$app" "$RE_APPNAME" "appname"
     local app_dir="${NODEAPPS_BASE}/${app}"
     require_path_within "$app_dir" "$NODEAPPS_BASE" >/dev/null
@@ -636,7 +648,19 @@ TEMPLATE_EOF
     # absolute path AFTER switching - 'env node' inside pm2's own shebang
     # still resolves to the just-switched target version, which is what
     # actually determines the app's runtime interpreter.
-    rotate_pm2_log "$app"
+    # Every process in the new file (main app + workers) plus the ones the
+    # panel asked to drop - each re-registered fresh below, same reason as
+    # the main app (see the long comment that follows).
+    local -a proc_names=()
+    local name seen=","
+    while IFS= read -r name; do
+        [[ -n "$name" && "$name" =~ $RE_APPNAME && "$seen" != *",${name},"* ]] || continue
+        proc_names+=("$name"); seen+="${name},"
+    done < <(printf '%s\n' "$app"; ecosystem_app_names "${app_dir}/ecosystem.config.cjs"; echo; printf '%s\n' "${extra_delete//,/$'\n'}")
+
+    for name in "${proc_names[@]}"; do
+        rotate_pm2_log "$name"
+    done
     # 'pm2 start ecosystem.config.js --update-env' on an app that's ALREADY
     # registered does not reliably re-apply structural launch options like
     # out_file/error_file - only env vars are guaranteed to update that
@@ -652,10 +676,30 @@ TEMPLATE_EOF
     # honors at creation time) are always current. Harmless no-op (the
     # `|| true`) on a genuinely first-ever deploy, where there's nothing to
     # delete yet.
-    as_nodeapps "pm2 delete '${app}' >/dev/null 2>&1 || true"
+    for name in "${proc_names[@]}"; do
+        as_nodeapps "pm2 delete '${name}' >/dev/null 2>&1 || true"
+    done
     as_nodeapps "PM2_BIN=\$(command -v pm2); ${nvm_use}\"\${PM2_BIN:?pm2 tidak ditemukan di PATH}\" start '${app_dir}/ecosystem.config.cjs' --update-env"
     as_nodeapps "pm2 save"
     echo "OK: ${app} deployed via PM2"
+}
+
+# JSON array of the apps[] entries currently in an app's
+# ecosystem.config.cjs ("[]" if there is no file yet) - lets the panel adopt
+# worker entries that were added to the file by hand into its own
+# database (NodeService::adoptManualWorkers()), so the next regenerate
+# keeps them instead of silently dropping them.
+op_pm2_ecosystem_read() {
+    local app="$1"
+    require_match "$app" "$RE_APPNAME" "appname"
+    local file="${NODEAPPS_BASE}/${app}/ecosystem.config.cjs"
+    require_path_within "$(dirname "$file")" "$NODEAPPS_BASE" >/dev/null
+    if [[ ! -f "$file" ]]; then
+        echo "[]"
+        return 0
+    fi
+    as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(JSON.stringify([].concat(c.apps||[])))' '${file}'" \
+        || fail "ecosystem.config.cjs tidak bisa dibaca"
 }
 
 op_pm2_start() {
@@ -3027,6 +3071,7 @@ case "$SUBCOMMAND" in
     nginx-delete-htpasswd)        op_nginx_delete_htpasswd "$@" ;;
     panel-security-entrance-set)  op_panel_security_entrance_set "$@" ;;
     pm2-deploy)            op_pm2_deploy "$@" ;;
+    pm2-ecosystem-read)    op_pm2_ecosystem_read "$@" ;;
     pm2-start)             op_pm2_start "$@" ;;
     pm2-stop)              op_pm2_stop "$@" ;;
     pm2-restart)           op_pm2_restart "$@" ;;

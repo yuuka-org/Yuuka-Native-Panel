@@ -53,6 +53,9 @@ final class UserService
     {
         Database::app()->prepare('UPDATE panel_users SET is_active = :a WHERE id = :id')
             ->execute(['a' => $active ? 1 : 0, 'id' => $userId]);
+        if (!$active) {
+            RefreshTokenService::revokeAllForUser($userId);
+        }
         ActivityLog::record($actingUserId, 'user.toggle', "User #{$userId} " . ($active ? 'diaktifkan' : 'dinonaktifkan'));
     }
 
@@ -74,6 +77,9 @@ final class UserService
         $hash = password_hash($newPassword, PASSWORD_BCRYPT);
         Database::app()->prepare('UPDATE panel_users SET password_hash = :h WHERE id = :id')
             ->execute(['h' => $hash, 'id' => $userId]);
+        // Password baru = semua perangkat yang "diingat" harus login ulang,
+        // kecuali browser yang sedang dipakai user itu sendiri untuk mengganti.
+        RefreshTokenService::revokeAllForUser($userId, $actingUserId === $userId ? RefreshTokenService::currentSelector() : null);
         ActivityLog::record($actingUserId, 'user.password_change', "Password user #{$userId} diubah");
     }
 

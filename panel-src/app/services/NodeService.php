@@ -69,6 +69,9 @@ final class NodeService
             ];
         }
 
+        // Workers belong to their app (Worker tab), never "unmanaged".
+        $seenPm2Names = array_merge($seenPm2Names, NodeWorkerService::allPm2Names());
+
         $unmanaged = [];
         foreach ($pm2Map as $name => $proc) {
             if (!in_array($name, $seenPm2Names, true)) {
@@ -316,13 +319,12 @@ final class NodeService
             'w' => $watch ? 1 : 0, 'mmr' => $maxMemoryRestart, 'ne' => $nodeEnv, 'id' => $id,
         ]);
 
-        $env = EnvService::plainMapForApp($id);
-        $env['PORT'] = (string) $app['port'];
-        $ecosystem = nodejs_build_ecosystem_config(
-            $app['pm2_name'], $app['project_path'], $startCommand, $instances, $execMode,
-            $autorestart, $watch, $maxMemoryRestart, $nodeEnv, $env
+        NodeWorkerService::adoptManualWorkers($app, $userId);
+        $updated = self::find($id) ?? $app;
+        $deploy = nodejs_pm2_deploy(
+            $app['pm2_name'], self::buildEcosystem($updated), $nodeVersion, $buildCommand,
+            NodeWorkerService::disabledPm2Names($id)
         );
-        $deploy = nodejs_pm2_deploy($app['pm2_name'], $ecosystem, $nodeVersion, $buildCommand);
         if (!$deploy['ok']) {
             throw new RuntimeException('Gagal menerapkan konfigurasi: ' . $deploy['output']);
         }
@@ -542,23 +544,46 @@ final class NodeService
      * take effect. Restarts the app. Uses the app's own Node.js version,
      * same as createApp()/updateApp().
      */
-    public static function applyEnv(int $id): void
+    /**
+     * @param string[] $stalePm2Names worker names that just disappeared from
+     *                                the DB (deleted/renamed) - removed from PM2 too.
+     * @param bool $adoptManual adopt hand-added ecosystem entries first (see
+     *                          NodeWorkerService::adoptManualWorkers()).
+     */
+    public static function applyEnv(int $id, array $stalePm2Names = [], bool $adoptManual = true): void
     {
         $app = self::find($id);
         if ($app === null) {
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
         }
-        $env = EnvService::plainMapForApp($id);
-        $env['PORT'] = (string) $app['port'];
-        $ecosystem = nodejs_build_ecosystem_config(
-            $app['pm2_name'], $app['project_path'], $app['start_command'],
-            (int) $app['instances'], $app['exec_mode'], (bool) $app['autorestart'],
-            (bool) $app['watch'], $app['max_memory_restart'], $app['node_env'], $env
+        if ($adoptManual) {
+            NodeWorkerService::adoptManualWorkers($app);
+        }
+        $result = nodejs_pm2_deploy(
+            $app['pm2_name'], self::buildEcosystem($app), (string) $app['node_version'], null,
+            array_merge($stalePm2Names, NodeWorkerService::disabledPm2Names($id))
         );
-        $result = nodejs_pm2_deploy($app['pm2_name'], $ecosystem, (string) $app['node_version']);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal menerapkan environment variable: ' . $result['output']);
         }
+    }
+
+    /**
+     * The ONE place an existing app's ecosystem.config.cjs content is built:
+     * the app's own process from its nodejs_apps row + env vars
+     * (EnvService), followed by every enabled worker (NodeWorkerService),
+     * each inheriting that same env. Always regenerated from the database.
+     */
+    public static function buildEcosystem(array $app): string
+    {
+        $env = EnvService::plainMapForApp((int) $app['id']);
+        $env['PORT'] = (string) $app['port'];
+        return nodejs_build_ecosystem_config(
+            $app['pm2_name'], $app['project_path'], $app['start_command'],
+            (int) $app['instances'], $app['exec_mode'], (bool) $app['autorestart'],
+            (bool) $app['watch'], $app['max_memory_restart'], $app['node_env'], $env,
+            NodeWorkerService::ecosystemEntries($app, $env, (string) $app['node_env'])
+        );
     }
 
     public static function controlApp(int $id, string $action, ?int $userId): void
@@ -568,17 +593,31 @@ final class NodeService
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
         }
 
-        $result = match ($action) {
-            'start' => nodejs_pm2_start($app['pm2_name']),
-            'stop' => nodejs_pm2_stop($app['pm2_name']),
-            'restart' => nodejs_pm2_restart($app['pm2_name']),
-            'reload' => nodejs_pm2_reload($app['pm2_name']),
-            'reset' => nodejs_pm2_reset($app['pm2_name']),
+        $run = static fn (string $name): array => match ($action) {
+            'start' => nodejs_pm2_start($name),
+            'stop' => nodejs_pm2_stop($name),
+            'restart' => nodejs_pm2_restart($name),
+            'reload' => nodejs_pm2_reload($name),
+            'reset' => nodejs_pm2_reset($name),
             default => throw new InvalidArgumentException('Aksi tidak dikenal'),
         };
 
+        $result = $run($app['pm2_name']);
         if (!$result['ok']) {
             throw new RuntimeException("Gagal {$action} aplikasi: " . $result['output']);
+        }
+
+        // Workers follow their app. A worker that isn't registered in PM2
+        // yet (added while the app was stopped) only appears after the next
+        // Terapkan & Restart - its failure here must not fail the app's own action.
+        $failed = [];
+        foreach (NodeWorkerService::enabledPm2Names($id) as $workerName) {
+            if (!$run($workerName)['ok']) {
+                $failed[] = $workerName;
+            }
+        }
+        if ($failed !== []) {
+            flash('warning', "Aksi {$action} gagal untuk worker: " . implode(', ', $failed) . ' - klik Terapkan & Restart di tab Worker.');
         }
 
         ActivityLog::record($userId, "nodejs.{$action}", "Aplikasi {$app['app_name']}: {$action}");
@@ -692,6 +731,9 @@ final class NodeService
         }
 
         nodejs_pm2_delete($app['pm2_name']);
+        foreach (NodeWorkerService::listForApp($id) as $worker) {
+            nodejs_pm2_delete((string) $worker['pm2_name']);
+        }
 
         // Loop every domain, not just the "primary" one on nodejs_apps -
         // addDomain() lets an app own several, each as its own Nginx site.

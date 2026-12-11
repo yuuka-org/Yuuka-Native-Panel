@@ -14,9 +14,76 @@ declare(strict_types=1);
 const NODEJS_PM2_LOG_DIR = '/home/nodeapps/.pm2/logs';
 
 /**
+ * One apps[] entry of an ecosystem file - shared by the app's own main
+ * process and its workers (NodeWorkerService), so every process the panel
+ * starts gets the exact same logging conventions.
+ *
+ * @param array<string,string> $env Plain (already-decrypted) env vars, NODE_ENV included.
+ * @return array<string,mixed>
+ */
+function nodejs_ecosystem_app_entry(
+    string $pm2Name,
+    string $cwd,
+    string $script,
+    int $instances,
+    string $execMode,
+    bool $autorestart,
+    bool $watch,
+    string $maxMemoryRestart,
+    array $env,
+    ?string $args = null,
+    ?string $cronRestart = null
+): array {
+    $entry = [
+        'name' => $pm2Name,
+        'script' => $script,
+        'cwd' => $cwd,
+        'instances' => $instances,
+        'exec_mode' => $execMode,
+        'autorestart' => $autorestart,
+        'watch' => $watch,
+        'max_memory_restart' => $maxMemoryRestart,
+        // Without this, cluster mode with >1 instances writes a
+        // SEPARATE pair of log files per worker id (app-out-0.log,
+        // app-out-1.log, ...) - `pm2 logs`/the panel's Logs tab
+        // reasonably expect ONE combined stream per app, so whichever
+        // worker happened to log last (or wasn't the one currently
+        // being tailed) made logging look like it "sometimes doesn't
+        // record" when it was actually landing in a different file
+        // entirely. Irrelevant but harmless for fork mode/instances=1.
+        'merge_logs' => true,
+        // out_file AND error_file deliberately point at the SAME path
+        // (not PM2's own default naming) - two things depend on this
+        // exact convention matching panel-exec.sh's PM2_LOG_DIR/rotate_pm2_log():
+        // (1) stdout+stderr end up interleaved in ONE file instead of
+        // two, which is what the panel's single combined Logs view
+        // shows; (2) the panel reads this file directly rather than
+        // through `pm2 logs` (whose CLI output prefixes every line
+        // with "<id>|<name> |", meant for watching several apps at
+        // once in a real terminal - noise here since only one app is
+        // ever shown at a time).
+        'out_file' => NODEJS_PM2_LOG_DIR . "/{$pm2Name}.log",
+        'error_file' => NODEJS_PM2_LOG_DIR . "/{$pm2Name}.log",
+        'log_date_format' => 'YYYY-MM-DD HH:mm:ss Z',
+    ];
+    if ($args !== null && $args !== '') {
+        $entry['args'] = $args;
+    }
+    if ($cronRestart !== null && $cronRestart !== '') {
+        $entry['cron_restart'] = $cronRestart;
+    }
+    $entry['env'] = $env;
+    return $entry;
+}
+
+/**
  * @param array<string,string> $env Plain (already-decrypted) env vars.
  *                                   Values are safely JSON-encoded, never
  *                                   interpolated into a shell command.
+ * @param array<int,array<string,mixed>> $extraApps Additional apps[] entries
+ *                                   (the app's workers, see
+ *                                   NodeWorkerService::ecosystemEntries()),
+ *                                   started/stopped together with the app.
  */
 function nodejs_build_ecosystem_config(
     string $pm2Name,
@@ -28,58 +95,58 @@ function nodejs_build_ecosystem_config(
     bool $watch,
     string $maxMemoryRestart,
     string $nodeEnv,
-    array $env
+    array $env,
+    array $extraApps = []
 ): string {
     $envPayload = $env;
     $envPayload['NODE_ENV'] = $nodeEnv;
 
-    $config = [
-        'apps' => [[
-            'name' => $pm2Name,
-            'script' => $script,
-            'cwd' => $cwd,
-            'instances' => $instances,
-            'exec_mode' => $execMode,
-            'autorestart' => $autorestart,
-            'watch' => $watch,
-            'max_memory_restart' => $maxMemoryRestart,
-            // Without this, cluster mode with >1 instances writes a
-            // SEPARATE pair of log files per worker id (app-out-0.log,
-            // app-out-1.log, ...) - `pm2 logs`/the panel's Logs tab
-            // reasonably expect ONE combined stream per app, so whichever
-            // worker happened to log last (or wasn't the one currently
-            // being tailed) made logging look like it "sometimes doesn't
-            // record" when it was actually landing in a different file
-            // entirely. Irrelevant but harmless for fork mode/instances=1.
-            'merge_logs' => true,
-            // out_file AND error_file deliberately point at the SAME path
-            // (not PM2's own default naming) - two things depend on this
-            // exact convention matching panel-exec.sh's PM2_LOG_DIR/rotate_pm2_log():
-            // (1) stdout+stderr end up interleaved in ONE file instead of
-            // two, which is what the panel's single combined Logs view
-            // shows; (2) the panel reads this file directly rather than
-            // through `pm2 logs` (whose CLI output prefixes every line
-            // with "<id>|<name> |", meant for watching several apps at
-            // once in a real terminal - noise here since only one app is
-            // ever shown at a time).
-            'out_file' => NODEJS_PM2_LOG_DIR . "/{$pm2Name}.log",
-            'error_file' => NODEJS_PM2_LOG_DIR . "/{$pm2Name}.log",
-            'log_date_format' => 'YYYY-MM-DD HH:mm:ss Z',
-            'env' => $envPayload,
-        ]],
-    ];
+    $apps = [nodejs_ecosystem_app_entry(
+        $pm2Name, $cwd, $script, $instances, $execMode, $autorestart, $watch, $maxMemoryRestart, $envPayload
+    )];
+    foreach ($extraApps as $extra) {
+        $apps[] = $extra;
+    }
 
-    $json = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-    return "module.exports = {$json};\n";
+    // JSON_FORCE_OBJECT is NOT used (apps must stay an array) - an empty
+    // env map is cast to an object explicitly so PM2 never sees "env": [].
+    foreach ($apps as &$entry) {
+        if (isset($entry['env']) && $entry['env'] === []) {
+            $entry['env'] = new stdClass();
+        }
+    }
+    unset($entry);
+
+    $json = json_encode(['apps' => $apps], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    return "// Digenerate oleh Yuuka Panel dari database - perubahan manual di file ini\n"
+        . "// akan tertimpa. Kelola env di tab Environment dan worker di tab Worker.\n"
+        . "module.exports = {$json};\n";
 }
 
-function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $nodeVersion = '', ?string $buildCommand = null): array
+/**
+ * @param string[] $extraDelete PM2 names (removed/disabled workers) to delete
+ *                              alongside the redeploy - they're no longer in
+ *                              the new ecosystem file.
+ */
+function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $nodeVersion = '', ?string $buildCommand = null, array $extraDelete = []): array
 {
     // Build commands (npm install/npm run build, etc.) can legitimately
     // take a while - a longer timeout here than other PM2 ops, matching
     // op_pm2_deploy's own build step running synchronously before `pm2
     // start`.
-    return Executor::run('pm2-deploy', [$pm2Name, $nodeVersion, (string) $buildCommand], $ecosystemContent, 180);
+    $extraDelete = array_values(array_filter($extraDelete, static fn ($n): bool => is_string($n) && Validator::appName($n)));
+    return Executor::run('pm2-deploy', [$pm2Name, $nodeVersion, (string) $buildCommand, implode(',', $extraDelete)], $ecosystemContent, 180);
+}
+
+/** @return array<int,array<string,mixed>> apps[] entries of the app's current ecosystem file */
+function nodejs_ecosystem_read(string $appName): array
+{
+    $result = Executor::run('pm2-ecosystem-read', [$appName], null, 20);
+    if (!$result['ok']) {
+        return [];
+    }
+    $decoded = json_decode($result['output'], true);
+    return is_array($decoded) ? array_values(array_filter($decoded, 'is_array')) : [];
 }
 
 function nodejs_pm2_start(string $pm2Name): array

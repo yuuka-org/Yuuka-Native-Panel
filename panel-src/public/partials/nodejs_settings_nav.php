@@ -15,6 +15,7 @@ $nodejsTabs = [
     'domains' => ['/nodejs_domains', 'Domain', 'bi-globe2'],
     'ssl' => ['/nodejs_ssl', 'SSL', 'bi-shield-lock'],
     'env' => ['/nodejs_env', 'Environment', 'bi-key'],
+    'workers' => ['/nodejs_workers', 'Worker', 'bi-diagram-3'],
     'logs' => ['/nodejs_logs', 'Logs', 'bi-file-text'],
     'response_log' => ['/nodejs_response_log', 'Response Log', 'bi-file-earmark-text'],
     'health' => ['/nodejs_health', 'Health Check', 'bi-heart-pulse'],

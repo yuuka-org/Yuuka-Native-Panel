@@ -29,6 +29,7 @@ final class SettingsService
         'panel_ui_style',
         'session_idle_timeout',
         'session_lifetime',
+        'session_refresh_days',
         'alarm_webhook_url',
         'alarm_last_notified_at',
         'dashboard_widget_config',

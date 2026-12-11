@@ -1,3 +1,95 @@
+// ---------------------------------------------------------------------
+// Session keep-alive & expiry handling (runs before DOMContentLoaded so
+// the fetch wrapper is in place for every page script).
+//
+// 1) Any fetch() that comes back 401 with X-Panel-Session: expired (see
+//    Auth::denyUnauthenticated()) sends the admin to /login, returning to
+//    this page afterwards - instead of the caller silently choking on the
+//    login page's HTML.
+// 2) While the admin is actually active on the page (keyboard, mouse,
+//    scroll, touch) but not otherwise hitting the server - e.g. typing in
+//    a long form or the File Manager editor - /ajax_session is pinged
+//    well before the idle timeout so the session doesn't expire under
+//    them. Coming back to a tab that was hidden (laptop sleep) pings
+//    immediately, which also lets the server restore the session from the
+//    refresh token before the next real click.
+// 3) Every ping returns the current CSRF token; all rendered forms are
+//    updated in place so a later submit never hits "token tidak valid".
+// ---------------------------------------------------------------------
+(function () {
+  var redirecting = false;
+  function goLogin() {
+    if (redirecting) return;
+    redirecting = true;
+    var back = window.location.pathname + window.location.search;
+    window.location.href = '/login' + (back && back !== '/' ? '?redirect=' + encodeURIComponent(back) : '');
+  }
+
+  if (window.fetch) {
+    var nativeFetch = window.fetch;
+    window.fetch = function () {
+      return nativeFetch.apply(this, arguments).then(function (res) {
+        if (res.status === 401 && res.headers.get('X-Panel-Session') === 'expired') {
+          goLogin();
+        }
+        return res;
+      });
+    };
+  }
+
+  var meta = document.querySelector('meta[name="panel-session"]');
+  if (!meta || window.top !== window.self) return;
+
+  var idleMs = Math.max(60, parseInt(meta.getAttribute('content') || '900', 10)) * 1000;
+  var url = meta.getAttribute('data-url') || '/ajax_session';
+  // Ping at ~1/3 of the idle timeout (bounded 30s..5min).
+  var pingEveryMs = Math.min(300000, Math.max(30000, Math.floor(idleMs / 3)));
+  var lastActivity = Date.now();
+  var lastPing = Date.now();
+  var inFlight = false;
+
+  function applyCsrf(token) {
+    if (!token) return;
+    document.querySelectorAll('input[name="_csrf"]').forEach(function (input) {
+      input.value = token;
+    });
+  }
+
+  function ping() {
+    if (inFlight) return;
+    inFlight = true;
+    lastPing = Date.now();
+    window.fetch(url, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' }
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) { if (data && data.ok) applyCsrf(data.csrf); })
+      .catch(function () {})
+      .then(function () { inFlight = false; });
+  }
+
+  var markActive = function () { lastActivity = Date.now(); };
+  ['keydown', 'mousedown', 'mousemove', 'wheel', 'touchstart', 'input', 'scroll'].forEach(function (evt) {
+    window.addEventListener(evt, markActive, { passive: true, capture: true });
+  });
+
+  window.setInterval(function () {
+    var now = Date.now();
+    if (document.visibilityState === 'visible' && now - lastActivity < idleMs && now - lastPing >= pingEveryMs) {
+      ping();
+    }
+  }, 15000);
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && Date.now() - lastPing > 30000) {
+      markActive();
+      ping();
+    }
+  });
+})();
+
 document.addEventListener('DOMContentLoaded', function () {
   // Dark mode toggle - the theme itself is already applied synchronously
   // by the inline script in partials/header.php's <head> (before first

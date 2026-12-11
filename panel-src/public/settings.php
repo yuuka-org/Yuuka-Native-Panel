@@ -55,9 +55,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($lifetime < 300 || $lifetime > 604800) {
                 throw new InvalidArgumentException('Session lifetime harus 300-604800 detik');
             }
+            $refreshDays = (int) ($_POST['session_refresh_days'] ?? 0);
+            if ($refreshDays < 0 || $refreshDays > 365) {
+                throw new InvalidArgumentException('Masa berlaku refresh token harus 0-365 hari');
+            }
             SettingsService::set('session_idle_timeout', (string) $idle);
             SettingsService::set('session_lifetime', (string) $lifetime);
+            SettingsService::set('session_refresh_days', (string) $refreshDays);
             flash('success', 'Pengaturan sesi disimpan.');
+        } elseif ($action === 'revoke_device') {
+            RefreshTokenService::revokeById($user['id'], (int) ($_POST['device_id'] ?? 0));
+            ActivityLog::record($user['id'], 'session.revoke_device', 'Mencabut refresh token perangkat #' . (int) ($_POST['device_id'] ?? 0));
+            flash('success', 'Perangkat dicabut - perangkat itu harus login ulang setelah sesinya habis.');
+        } elseif ($action === 'revoke_other_devices') {
+            $count = RefreshTokenService::revokeAllForUser($user['id'], RefreshTokenService::currentSelector());
+            ActivityLog::record($user['id'], 'session.revoke_others', "Mencabut {$count} refresh token perangkat lain");
+            flash('success', "{$count} perangkat lain dicabut.");
         } elseif ($action === 'update_basicauth') {
             Rbac::require('settings.manage');
             $enable = ($_POST['basicauth_action'] ?? '') === 'enable';
@@ -126,8 +139,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $phpmyadminUrl = SettingsService::get('phpmyadmin_url');
 $filemanagerMaxUploadMb = (int) SettingsService::get('filemanager_max_upload_mb') ?: Config::getInt('FILEMANAGER_MAX_UPLOAD_MB', 100);
 $deploymentMode = Config::get('APP_DEPLOYMENT_MODE', 'direct');
-$sessionIdleTimeout = (int) SettingsService::get('session_idle_timeout') ?: Config::getInt('SESSION_IDLE_TIMEOUT', 900);
-$sessionLifetime = (int) SettingsService::get('session_lifetime') ?: Config::getInt('SESSION_LIFETIME', 1800);
+$sessionIdleTimeout = Auth::idleTimeout();
+$sessionLifetime = Auth::sessionLifetime();
+$sessionRefreshDays = RefreshTokenService::days();
+$rememberedDevices = RefreshTokenService::listActiveForUser($user['id']);
+$currentDeviceSelector = RefreshTokenService::currentSelector();
 $basicauthEnabled = SettingsService::get('basicauth_enabled') === '1';
 $basicauthUsername = SettingsService::get('basicauth_username');
 $securityEntrancePath = SettingsService::get('security_entrance_path');
@@ -230,13 +246,64 @@ include __DIR__ . '/partials/settings_nav.php';
           <div class="mb-3">
             <label class="form-label">Session Lifetime (detik)</label>
             <input type="number" name="session_lifetime" class="form-control" value="<?= e((string) $sessionLifetime) ?>" min="300" max="604800" required>
-            <div class="form-text">Batas total sesi sejak login, walau tetap aktif. Default 1800 (30 menit).</div>
+            <div class="form-text">Batas total sesi sejak login, walau tetap aktif.</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">Refresh Token / Ingat Perangkat (hari)</label>
+            <input type="number" name="session_refresh_days" class="form-control" value="<?= e((string) $sessionRefreshDays) ?>" min="0" max="365" required>
+            <div class="form-text">Saat login dengan "Ingat perangkat ini", sesi yang habis (idle/lifetime) diperpanjang otomatis tanpa login ulang selama perangkat dipakai dalam rentang hari ini. 0 = matikan.</div>
           </div>
           <button class="btn btn-primary">Simpan</button>
         </form>
       </div>
     </div>
   </div>
+<?php endif; ?>
+
+  <div class="col-md-6">
+    <div class="card stat-card h-100">
+      <div class="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
+        <span>Perangkat yang Diingat</span>
+        <?php if (count($rememberedDevices) > 1): ?>
+        <form method="post" data-confirm="Cabut refresh token semua perangkat lain?">
+          <?= Csrf::field() ?>
+          <input type="hidden" name="action" value="revoke_other_devices">
+          <button class="btn btn-sm btn-outline-danger">Cabut perangkat lain</button>
+        </form>
+        <?php endif; ?>
+      </div>
+      <div class="card-body p-0">
+        <table class="table table-sm mb-0 align-middle small">
+          <thead class="table-light"><tr><th>Perangkat</th><th>Terakhir dipakai</th><th class="text-end"></th></tr></thead>
+          <tbody>
+          <?php if (empty($rememberedDevices)): ?>
+            <tr><td colspan="3" class="text-center text-muted py-3">Tidak ada perangkat yang diingat.</td></tr>
+          <?php endif; ?>
+          <?php foreach ($rememberedDevices as $dev): $isCurrent = $currentDeviceSelector !== null && hash_equals((string) $dev['selector'], $currentDeviceSelector); ?>
+            <tr>
+              <td>
+                <div class="text-truncate" style="max-width:260px" title="<?= e((string) $dev['user_agent']) ?>"><?= e((string) ($dev['user_agent'] ?: '-')) ?></div>
+                <span class="text-muted"><?= e((string) $dev['ip_address']) ?></span>
+                <?php if ($isCurrent): ?><span class="badge text-bg-success ms-1">Perangkat ini</span><?php endif; ?>
+              </td>
+              <td><?= e((string) $dev['last_used_at']) ?><br><span class="text-muted">s/d <?= e((string) $dev['expires_at']) ?></span></td>
+              <td class="text-end">
+                <form method="post" data-confirm="Cabut perangkat ini?">
+                  <?= Csrf::field() ?>
+                  <input type="hidden" name="action" value="revoke_device">
+                  <input type="hidden" name="device_id" value="<?= (int) $dev['id'] ?>">
+                  <button class="btn btn-sm btn-outline-danger"><i class="bi bi-x-lg"></i></button>
+                </form>
+              </td>
+            </tr>
+          <?php endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+<?php if (Rbac::can($user['role'], 'settings.manage')): ?>
 
   <div class="col-md-6">
     <div class="card stat-card h-100">

@@ -6,6 +6,8 @@ final class Auth
     private const MAX_ATTEMPTS = 5;
     private const LOCKOUT_WINDOW_SECONDS = 900; // 15 minutes
     private const REGEN_INTERVAL_SECONDS = 300;
+    /** How long a regenerated-away session id still forwards to its replacement. */
+    private const REGEN_GRACE_SECONDS = 60;
 
     /** @return array{id:int,username:string,email:string,role:string}|null */
     public static function user(): ?array
@@ -21,7 +23,7 @@ final class Auth
     public static function requireLogin(): void
     {
         if (!self::check()) {
-            redirect('/login' . self::loginRedirectSuffix());
+            self::denyUnauthenticated(self::loginRedirectSuffix());
         }
     }
 
@@ -95,7 +97,7 @@ final class Auth
         $stmt->execute(['u' => $username, 'ip' => self::clientIp(), 's' => $success ? 1 : 0]);
     }
 
-    public static function attempt(string $username, string $password): bool
+    public static function attempt(string $username, string $password, bool $remember = false): bool
     {
         if (self::isRateLimited($username)) {
             flash('error', 'Terlalu banyak percobaan login gagal. Coba lagi dalam beberapa menit.');
@@ -118,27 +120,72 @@ final class Auth
         self::recordAttempt($username, true);
 
         // Regenerate the session id on every successful login to prevent
-        // session fixation.
+        // session fixation. Hard delete (not the grace variant) is right
+        // here: the pre-login id was never authenticated, so nothing
+        // in-flight can legitimately still need it.
         session_regenerate_id(true);
 
-        $_SESSION['user'] = [
-            'id' => (int) $row['id'],
-            'username' => $row['username'],
-            'email' => $row['email'],
-            'role' => $row['role'],
-        ];
-        $_SESSION['last_activity'] = time();
-        $_SESSION['last_regen'] = time();
-        $_SESSION['login_ip'] = self::clientIp();
+        self::establishSession($row);
+
+        if ($remember) {
+            $selector = RefreshTokenService::issue((int) $row['id']);
+            self::bindRefreshToken($selector, null);
+        } else {
+            // "Ingat perangkat" tidak dicentang: pastikan token lama di
+            // browser ini (dari login sebelumnya) ikut tidak berlaku.
+            RefreshTokenService::revokeCurrent();
+        }
 
         $update = Database::app()->prepare(
             'UPDATE panel_users SET last_login_at = NOW(), last_login_ip = :ip WHERE id = :id'
         );
         $update->execute(['ip' => self::clientIp(), 'id' => $row['id']]);
 
-        ActivityLog::record((int) $row['id'], 'login_success', 'Login berhasil');
+        ActivityLog::record((int) $row['id'], 'login_success', 'Login berhasil' . ($remember ? ' (ingat perangkat)' : ''));
 
         return true;
+    }
+
+    /** @param array{id:int|string,username:string,email:string,role:string} $row */
+    private static function establishSession(array $row): void
+    {
+        $now = time();
+        $_SESSION['user'] = [
+            'id' => (int) $row['id'],
+            'username' => $row['username'],
+            'email' => $row['email'],
+            'role' => $row['role'],
+        ];
+        $_SESSION['last_activity'] = $now;
+        $_SESSION['login_started_at'] = $now;
+        $_SESSION['last_regen'] = $now;
+        $_SESSION['login_ip'] = self::clientIp();
+    }
+
+    /**
+     * Mengaitkan sesi PHP dengan refresh token browser ini. Token CSRF ikut
+     * diturunkan dari refresh token, jadi form yang sudah terbuka tetap
+     * valid setelah sesi dipulihkan diam-diam (lihat RefreshTokenService::csrfTokenFor()).
+     */
+    private static function bindRefreshToken(?string $selector, ?string $pendingHash): void
+    {
+        unset($_SESSION['rt_selector'], $_SESSION['rt_pending_hash']);
+        if ($selector === null) {
+            return;
+        }
+        $_SESSION['rt_selector'] = $selector;
+        if ($pendingHash !== null) {
+            $_SESSION['rt_pending_hash'] = $pendingHash;
+        }
+        $csrf = RefreshTokenService::csrfTokenFor($selector);
+        if ($csrf !== null) {
+            $_SESSION['csrf_token'] = $csrf;
+        }
+    }
+
+    public static function hasRefreshToken(): bool
+    {
+        return isset($_SESSION['rt_selector']) && RefreshTokenService::hasCookie();
     }
 
     public static function logout(): void
@@ -147,74 +194,244 @@ final class Auth
         if ($user !== null) {
             ActivityLog::record($user['id'], 'logout', 'Logout');
         }
+        RefreshTokenService::revokeCurrent();
+        self::destroySession();
+    }
+
+    /** Ends the PHP session only - the refresh token (if any) is left untouched. */
+    private static function destroySession(): void
+    {
         $_SESSION = [];
-        if (ini_get('session.use_cookies')) {
+        if (ini_get('session.use_cookies') && !headers_sent()) {
             $params = session_get_cookie_params();
             setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
         }
-        session_destroy();
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_destroy();
+        }
     }
 
-    /**
-     * Called on every request: enforces idle timeout, absolute lifetime,
-     * and periodic session id regeneration.
-     */
-    public static function enforceSessionPolicy(): void
+    public static function idleTimeout(): int
     {
-        if (!self::check()) {
-            return;
-        }
-
-        $now = time();
-
         // Settings > General (SettingsService) overrides the .env default
         // when an admin has set it via the UI - falls back to Config
         // (headless-install default) when unset or set to something
         // nonsensical like 0.
-        $idleTimeout = (int) SettingsService::get('session_idle_timeout');
-        if ($idleTimeout <= 0) {
-            $idleTimeout = Config::getInt('SESSION_IDLE_TIMEOUT', 900);
-        }
+        $idle = (int) SettingsService::get('session_idle_timeout');
+        return $idle > 0 ? $idle : Config::getInt('SESSION_IDLE_TIMEOUT', 3600);
+    }
+
+    public static function sessionLifetime(): int
+    {
         $lifetime = (int) SettingsService::get('session_lifetime');
-        if ($lifetime <= 0) {
-            $lifetime = Config::getInt('SESSION_LIFETIME', 1800);
+        return $lifetime > 0 ? $lifetime : Config::getInt('SESSION_LIFETIME', 43200);
+    }
+
+    private static function isAjax(): bool
+    {
+        return ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest'
+            || str_contains((string) ($_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');
+    }
+
+    /**
+     * "Passive" requests (Nginx auth_request subrequests such as
+     * internal/terminal_auth.php) never get their Set-Cookie headers back to
+     * the browser - Nginx discards the subrequest's response headers. Any
+     * session-id regeneration or refresh-token rotation there would leave
+     * the browser holding a cookie the server just invalidated, which used
+     * to log the admin out a few minutes after opening the Terminal.
+     */
+    private static function isPassive(): bool
+    {
+        return defined('PANEL_SESSION_PASSIVE') && PANEL_SESSION_PASSIVE;
+    }
+
+    /**
+     * AJAX/fetch calls get a 401 JSON answer instead of a 302 to /login -
+     * fetch() follows redirects silently and would hand the caller the
+     * login page's HTML where it expected JSON. assets/js/app.js
+     * recognises the X-Panel-Session header and sends the admin to /login.
+     */
+    private static function denyUnauthenticated(string $suffix): never
+    {
+        if (self::isAjax() && !headers_sent()) {
+            http_response_code(401);
+            header('Content-Type: application/json; charset=UTF-8');
+            header('Cache-Control: no-store');
+            header('X-Panel-Session: expired');
+            echo json_encode(['ok' => false, 'error' => 'session_expired', 'login' => '/login']);
+            exit;
+        }
+        redirect('/login' . $suffix);
+    }
+
+    /**
+     * Session-id regeneration WITH a grace period (the approach the PHP
+     * manual recommends for session_regenerate_id()). The old id isn't
+     * deleted outright - it's marked obsolete and points at the new id for
+     * REGEN_GRACE_SECONDS. A request that was already in flight with the
+     * old cookie (parallel page + fetch()/EventSource/iframe loads, a
+     * second tab, a response that never reached the browser) is then
+     * transparently moved onto the new session instead of landing in an
+     * empty one - which is exactly what looked like a random early logout.
+     */
+    private static function regenerateSessionId(): void
+    {
+        if (headers_sent() || session_status() !== PHP_SESSION_ACTIVE) {
+            return;
+        }
+        $newId = session_create_id();
+        if ($newId === false) {
+            session_regenerate_id(true);
+            return;
+        }
+        $data = $_SESSION;
+        $_SESSION['obsolete_at'] = time();
+        $_SESSION['new_sid'] = $newId;
+        session_write_close();
+
+        self::allowPresetSessionId();
+        session_id($newId);
+        session_start();
+
+        unset($data['obsolete_at'], $data['new_sid']);
+        $_SESSION = $data;
+    }
+
+    /**
+     * session.use_strict_mode (if a php.ini enables it) would reject the
+     * server-generated id we deliberately switch to. Only changeable while
+     * no session is active, and ini_set() is request-scoped anyway, so it
+     * is simply left off for the rest of this request.
+     */
+    private static function allowPresetSessionId(): void
+    {
+        if (ini_get('session.use_strict_mode') && session_status() !== PHP_SESSION_ACTIVE) {
+            ini_set('session.use_strict_mode', '0');
+        }
+    }
+
+    /** Handles a request that arrived carrying an id regenerateSessionId() already retired. */
+    private static function handleObsoleteSession(): void
+    {
+        if (!isset($_SESSION['obsolete_at'])) {
+            return;
+        }
+        $newId = (string) ($_SESSION['new_sid'] ?? '');
+        $fresh = (time() - (int) $_SESSION['obsolete_at']) <= self::REGEN_GRACE_SECONDS;
+
+        if ($fresh && $newId !== '' && !headers_sent()) {
+            session_write_close();
+            self::allowPresetSessionId();
+            session_id($newId);
+            session_start(); // re-sends the cookie for the new id
+            if (!isset($_SESSION['obsolete_at'])) {
+                return;
+            }
+            // Chained (new id was itself regenerated meanwhile): fall through.
         }
 
-        $lastActivity = $_SESSION['last_activity'] ?? $now;
-        $loginTime = $_SESSION['login_started_at'] ?? $now;
+        // Stale id past its grace period - never trust it again. The
+        // refresh-token path below can still restore a legitimate browser.
+        $_SESSION = [];
+        if (!headers_sent()) {
+            session_regenerate_id(true);
+        }
+    }
 
-        if (($now - $lastActivity) > $idleTimeout || ($now - $loginTime) > $lifetime) {
+    /**
+     * Rebuilds the logged-in session from the panel_rt refresh-token cookie,
+     * re-reading the user from the DB (deactivated users / changed roles
+     * take effect here). Returns false when there's no usable token.
+     */
+    private static function restoreFromRefreshToken(): bool
+    {
+        if (self::isPassive() || headers_sent()) {
+            return false;
+        }
+        $grant = RefreshTokenService::consume();
+        if ($grant === null) {
+            return false;
+        }
+        $stmt = Database::app()->prepare('SELECT id, username, email, role, is_active FROM panel_users WHERE id = :id LIMIT 1');
+        $stmt->execute(['id' => $grant['user_id']]);
+        $row = $stmt->fetch();
+        if (!$row || !$row['is_active']) {
+            RefreshTokenService::revokeCurrent();
+            return false;
+        }
+
+        $flash = $_SESSION['flash'] ?? null;
+        self::establishSession($row);
+        self::bindRefreshToken($grant['selector'], $grant['pending_hash']);
+        if ($flash !== null) {
+            $_SESSION['flash'] = $flash;
+        }
+        self::regenerateSessionId();
+        $_SESSION['last_regen'] = time();
+        return true;
+    }
+
+    /**
+     * Called on every request (bootstrap.php): moves requests off retired
+     * session ids, silently renews an expired/missing session from the
+     * refresh token, enforces idle timeout + absolute lifetime, and
+     * periodically regenerates the session id.
+     */
+    public static function enforceSessionPolicy(): void
+    {
+        self::handleObsoleteSession();
+
+        if (!self::check()) {
+            // No PHP session at all (GC'd, PHP-FPM restarted, browser
+            // dropped the session cookie on close) - try the refresh token.
+            self::restoreFromRefreshToken();
+            return;
+        }
+
+        $now = time();
+        $lastActivity = (int) ($_SESSION['last_activity'] ?? $now);
+        $loginTime = (int) ($_SESSION['login_started_at'] ?? $now);
+
+        if (($now - $lastActivity) > self::idleTimeout() || ($now - $loginTime) > self::sessionLifetime()) {
+            if (self::restoreFromRefreshToken()) {
+                return;
+            }
+            if (self::isPassive()) {
+                // auth_request subrequest: just answer "not logged in";
+                // the real page navigation handles the logout redirect.
+                unset($_SESSION['user']);
+                return;
+            }
             $suffix = self::loginRedirectSuffix();
             self::logout();
             if (session_status() === PHP_SESSION_NONE) {
                 session_start();
             }
             flash('error', 'Sesi Anda telah berakhir, silakan login kembali.');
-            redirect('/login' . $suffix);
+            self::denyUnauthenticated($suffix);
         }
 
-        $_SESSION['login_started_at'] = $_SESSION['login_started_at'] ?? $now;
+        if (self::isPassive()) {
+            return;
+        }
+
+        $_SESSION['login_started_at'] = $loginTime;
         $_SESSION['last_activity'] = $now;
 
-        // Skip periodic session-id regeneration for background AJAX polling
-        // (dashboard's auto-refresh widgets call ajax_stats/ajax_pm2
-        // every few seconds via fetch() with X-Requested-With, see
-        // assets/js/app.js). Regenerating mid-session while multiple polls
-        // are concurrently in flight is a classic race: the browser can
-        // still be using the OLD session cookie on an already-dispatched
-        // request right after a DIFFERENT request just deleted that old
-        // session (session_regenerate_id(true) removes the old file
-        // immediately) - PHP silently starts a fresh, logged-out session
-        // for that stale cookie, which looks exactly like a random
-        // premature logout well before the real idle/lifetime timeout.
-        // The session-fixation defense this provides is secondary to the
-        // regeneration already done right after login in Auth::attempt(),
-        // so it's safe to only do it on real page navigations.
-        $isAjax = ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest';
-        if (!$isAjax) {
-            $lastRegen = $_SESSION['last_regen'] ?? 0;
+        // Browser has now sent back the rotated refresh-token validator:
+        // the encrypted copy kept for re-sending is no longer needed.
+        if (isset($_SESSION['rt_pending_hash']) && RefreshTokenService::confirmIfPending((string) $_SESSION['rt_pending_hash'])) {
+            unset($_SESSION['rt_pending_hash']);
+        }
+
+        // Periodic id regeneration only on real page navigations - with the
+        // grace-period variant above a concurrent AJAX poll would survive
+        // it too, but there's no point regenerating on every 5s poll.
+        if (!self::isAjax()) {
+            $lastRegen = (int) ($_SESSION['last_regen'] ?? 0);
             if (($now - $lastRegen) > self::REGEN_INTERVAL_SECONDS) {
-                session_regenerate_id(true);
+                self::regenerateSessionId();
                 $_SESSION['last_regen'] = $now;
             }
         }

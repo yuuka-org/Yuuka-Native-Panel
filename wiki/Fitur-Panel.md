@@ -420,6 +420,30 @@ import/export format `.env` (`parseDotEnv()`/`toDotEnvExport()`).
 Perubahan baru berlaku setelah menekan **Terapkan & Restart** (menulis
 ulang `ecosystem.config.cjs` lalu `pm2 start ... --update-env`).
 
+`ecosystem.config.cjs` adalah **hasil generate** dari database
+(`NodeService::buildEcosystem()`) — jangan diedit manual, perubahan di file
+akan tertimpa pada penerapan berikutnya. Proses tambahan seperti worker
+dikelola di tab **Worker**.
+
+### Worker (`nodejs_workers.php`)
+
+Proses PM2 tambahan milik satu aplikasi (queue worker, scheduler, dst.),
+disimpan di tabel `nodejs_app_workers` (`NodeWorkerService`) dan ikut
+digenerate sebagai entri `apps[]` tambahan di `ecosystem.config.cjs`:
+
+- **Mewarisi semua environment variable app** (default; bisa dimatikan per
+  worker) plus `NODE_ENV`, dengan **override env per-worker** (format
+  `.env`, terenkripsi) — mis. `PORT` lain untuk worker yang juga listen.
+- Nama proses PM2, script (relatif ke folder app), argumen, instances,
+  exec mode, max memory, cron restart, autorestart, aktif/nonaktif.
+- Ikut **start/stop/restart/reload/reset** bersama app induk, ikut dihapus
+  saat app dihapus; log sendiri di `~/.pm2/logs/<nama-worker>.log`.
+- **Adopsi otomatis**: entri `apps[]` tambahan yang dulu ditulis manual di
+  `ecosystem.config.cjs` diimpor ke database sebelum file ditulis ulang
+  (Terapkan & Restart / simpan Pengaturan), jadi tidak hilang lagi. Env
+  yang sama persis dengan env app tidak disimpan sebagai override (sudah
+  diwarisi). Bisa juga dipicu manual: **Import dari ecosystem.config.cjs**.
+
 ### Health Check (`nodejs_health.php`)
 
 `HealthCheckService` — cek HTTP periodik per aplikasi (GET/HEAD/POST) lewat
@@ -884,14 +908,48 @@ Key/value sederhana di tabel `settings` — daftar lengkap kunci di
 [Skema Database § settings](Skema-Database.md#settings). Beberapa yang
 sebelumnya cuma bisa diubah lewat `.env`/SSH sekarang bisa lewat
 Pengaturan > Umum, jadi admin tidak wajib turun ke terminal untuk hal
-non-krusial: `session_idle_timeout`/`session_lifetime` (override
-`SESSION_IDLE_TIMEOUT`/`SESSION_LIFETIME` di `.env`) dan
+non-krusial: `session_idle_timeout`/`session_lifetime`/`session_refresh_days`
+(override `SESSION_IDLE_TIMEOUT`/`SESSION_LIFETIME`/`SESSION_REFRESH_DAYS`
+di `.env`) dan
 `filemanager_max_upload_mb` (override `FILEMANAGER_MAX_UPLOAD_MB`, maks
 512 MB mengikuti `client_max_body_size` vhost panel) — pola yang sama
 dipakai kalau mau menambah setting lain yang boleh diubah dari UI:
 tambahkan kuncinya ke `SettingsService::KNOWN_KEYS`, baca dengan
 `SettingsService::get($key) ?: Config::getInt(...)` (DB override
 `.env` default).
+
+### Sesi & Refresh Token
+
+Sesi PHP (`panel_sid`) berperan sebagai *access token* berumur pendek
+(idle timeout + session lifetime). Saat login dengan **Ingat perangkat
+ini**, browser juga menerima cookie refresh token `panel_rt` (httpOnly,
+SameSite=Lax; tabel `panel_refresh_tokens`, hanya hash SHA-256 yang
+disimpan). Begitu sesi PHP habis — idle, lifetime, file sesi terhapus,
+PHP-FPM restart, browser menutup cookie sesi — `Auth::enforceSessionPolicy()`
+memulihkannya diam-diam dari refresh token (user dibaca ulang dari DB, jadi
+user nonaktif/role berubah langsung berlaku):
+
+- Validator refresh token diputar setiap pemulihan. Validator baru disimpan
+  terenkripsi sampai browser terbukti menerimanya, sehingga respons yang
+  hilang/request paralel tidak membuat logout; validator lama yang dipakai
+  lagi setelahnya dianggap pencurian → token perangkat dicabut
+  (`refresh_token_reuse` di log aktivitas).
+- Token CSRF diturunkan dari refresh token, jadi form yang sudah terbuka
+  tetap bisa disubmit setelah sesi dipulihkan.
+- Masa berlaku geser (`session_refresh_days`, default 14 hari sejak
+  pemakaian terakhir; `0` mematikan fitur). Logout mencabut token browser
+  itu; ganti password / user dinonaktifkan mencabut token perangkat lain.
+  Daftar perangkat + tombol cabut ada di Pengaturan > Umum.
+- `assets/js/app.js` mem-ping `/ajax_session` selama admin aktif di halaman
+  (mengetik form panjang, editor File Manager) agar sesi tidak idle, dan
+  memperbarui semua `_csrf` di halaman. Request `fetch()` yang mendapat
+  `401` + `X-Panel-Session: expired` diarahkan ke `/login`.
+- Regenerasi session id memakai masa tenggang 60 detik (id lama diteruskan
+  ke id baru) — request paralel dengan cookie lama tidak lagi jatuh ke sesi
+  kosong. `internal/terminal_auth.php` (subrequest Nginx, Set-Cookie-nya
+  dibuang) tidak pernah meregenerasi id/memutar token.
+- `session.gc_maxlifetime` dipaksa 8 hari: GC PHP tidak lagi menghapus file
+  sesi setelah 24 menit (default php.ini) sebelum batas yang diatur panel.
 
 ### Tampilan panel (Pengaturan > Page)
 

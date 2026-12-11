@@ -66,6 +66,7 @@ return [
         'password' => 'Password',
         'submit' => 'Login',
         'error_required' => 'Username and password are required.',
+        'remember' => 'Remember this device ({days} days)',
     ],
     'footer' => [
         'brand' => 'Yuuka Server Panel',

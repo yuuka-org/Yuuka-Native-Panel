@@ -107,6 +107,20 @@ if (is_dir($sessionPath) && is_writable($sessionPath)) {
     session_save_path($sessionPath);
 }
 
+// PHP's own garbage collector must never be stricter than the panel's own
+// session policy (Auth::enforceSessionPolicy() tracks idle/lifetime with
+// timestamps inside the session). Left at php.ini's default
+// session.gc_maxlifetime (1440s = 24 minutes), any session file untouched
+// for 24 minutes could be deleted by GC regardless of the idle timeout /
+// session lifetime configured in Settings > General - a "random" early
+// logout. 8 days covers the largest session_lifetime the UI allows (7 days);
+// gc_probability is set explicitly because Debian/Ubuntu ship it as 0
+// (relying on a cron job that only cleans /var/lib/php/sessions, never
+// this panel-specific save path), which let storage/sessions grow forever.
+ini_set('session.gc_maxlifetime', '691200');
+ini_set('session.gc_probability', '1');
+ini_set('session.gc_divisor', '1000');
+
 session_set_cookie_params([
     'lifetime' => 0,
     'path' => '/',

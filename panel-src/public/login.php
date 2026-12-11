@@ -24,7 +24,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     if ($username === '' || $password === '') {
         flash('error', t('login.error_required'));
-    } elseif (Auth::attempt($username, $password)) {
+    } elseif (Auth::attempt($username, $password, RefreshTokenService::enabled() && isset($_POST['remember']))) {
         redirect($redirectTo !== '' ? $redirectTo : '/dashboard');
     }
     redirect('/login' . ($redirectTo !== '' ? '?redirect=' . urlencode($redirectTo) : ''));
@@ -88,6 +88,12 @@ $loginFormAction = $securityEntrancePath !== '' ? '/' . $securityEntrancePath : 
         <label class="form-label" for="loginPassword"><?= e(t('login.password')) ?></label>
         <input type="password" name="password" id="loginPassword" class="form-control" required autocomplete="current-password">
       </div>
+      <?php if (RefreshTokenService::enabled()): ?>
+      <div class="form-check mb-3">
+        <input class="form-check-input" type="checkbox" name="remember" value="1" id="loginRemember" checked>
+        <label class="form-check-label" for="loginRemember"><?= e(t('login.remember', ['days' => (string) RefreshTokenService::days()])) ?></label>
+      </div>
+      <?php endif; ?>
       <button type="submit" class="btn btn-primary w-100"><?= e(t('login.submit')) ?></button>
     </form>
     <div class="text-center mt-3">

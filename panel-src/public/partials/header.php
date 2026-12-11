@@ -10,6 +10,7 @@ $uiClassic = ui_style() === 'classic';
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="referrer" content="same-origin">
+<meta name="panel-session" content="<?= (int) Auth::idleTimeout() ?>" data-url="/ajax_session">
 <title><?= e($pageTitle) ?> - Yuuka Server Panel</title>
 <script>
 // Applied synchronously, before any CSS loads, so the page never flashes

@@ -9,6 +9,10 @@ declare(strict_types=1);
  * both block that. Body is irrelevant; Nginx only inspects the status
  * code (200 = allow the WebSocket proxy through to ttyd, 401/403 = deny).
  */
+// Subrequest: Nginx drops this response's Set-Cookie headers, so the
+// session layer must not regenerate the id or rotate the refresh token
+// here (see Auth::isPassive()).
+define('PANEL_SESSION_PASSIVE', true);
 require __DIR__ . '/../../bootstrap.php';
 
 if (!Auth::check()) {

@@ -34,6 +34,21 @@ di `panel-src/app/helpers/auth.php`).
 | `username`, `ip_address`, `success` | |
 | `attempted_at` | Index gabungan `(ip_address, attempted_at)` dan `(username, attempted_at)` untuk lookup cepat |
 
+## `panel_refresh_tokens`
+
+Refresh token "Ingat perangkat ini" (migrasi `2026121100`). Satu baris per
+perangkat/browser yang login; lihat `RefreshTokenService`.
+
+| Kolom | Keterangan |
+|---|---|
+| `user_id` | FK `panel_users`, `ON DELETE CASCADE` |
+| `selector` | UNIQUE, bagian publik cookie `panel_rt` |
+| `token_hash` | SHA-256 validator terkini |
+| `pending_validator_enc` | Validator terkini terenkripsi (APP_KEY) selama browser belum terbukti menerimanya — untuk kirim ulang, dihapus begitu dikonfirmasi |
+| `prev_token_hash`, `rotated_at` | Validator sebelumnya, masih diterima selama pending / 120 detik setelah konfirmasi |
+| `expires_at` | Geser: `last_used_at` + `session_refresh_days` |
+| `revoked_at` | Logout / cabut perangkat / ganti password / deteksi pemakaian ulang |
+
 ## `activity_log`
 
 Audit trail semua aksi state-changing di panel.
@@ -152,6 +167,20 @@ Environment variable per aplikasi Node.js, nilai **terenkripsi**.
 | `var_value_enc` | AES-256-GCM, kunci dari `APP_KEY` di `.env` (lihat `EnvService`) |
 | `is_secret` | Menentukan apakah disamarkan (`••••••••`) di UI |
 
+## `nodejs_app_workers`
+
+Worker / proses PM2 tambahan per aplikasi Node.js (migrasi `2026121101`),
+digenerate sebagai entri `apps[]` tambahan di `ecosystem.config.cjs`.
+
+| Kolom | Keterangan |
+|---|---|
+| `app_id` | FK `nodejs_apps`, `ON DELETE CASCADE` |
+| `pm2_name` | UNIQUE, juga dicek tidak bentrok dengan `nodejs_apps.pm2_name` |
+| `script`, `args`, `instances`, `exec_mode`, `autorestart`, `max_memory_restart`, `cron_restart` | Opsi PM2 |
+| `inherit_env` | Warisi semua env app (`app_env_variables`) |
+| `env_overrides_enc` | JSON override env, AES-256-GCM (APP_KEY) |
+| `is_enabled` | Nonaktif = tidak ditulis ke ecosystem, prosesnya dihapus dari PM2 |
+
 ## `installed_apps`
 
 Aplikasi yang dipasang lewat App Installer. Tepat **satu** dari
@@ -257,6 +286,7 @@ Migrate saat impor, menolak kunci di luar daftar ini).
 | `panel_login_title`, `panel_login_logo` | Kustomisasi halaman login (Pengaturan > Page) |
 | `panel_ui_style` | Gaya tampilan panel (Pengaturan > Page): `graphite` (default, juga dipakai bila kosong/tidak dikenal) atau `classic` |
 | `session_idle_timeout`, `session_lifetime` | Override `.env` (`SESSION_IDLE_TIMEOUT`/`SESSION_LIFETIME`) lewat Pengaturan > Umum — kalau kosong/0, fallback ke nilai `.env` |
+| `session_refresh_days` | Override `.env` `SESSION_REFRESH_DAYS` (masa berlaku refresh token, hari; `0` = mati) |
 | `alarm_webhook_url`, `alarm_last_notified_at` | Notifikasi webhook Dashboard |
 | `dashboard_widget_config` | Widget mana yang tampil di Dashboard |
 | `security_entrance_path` | Path rahasia login — lihat [Model Keamanan](Keamanan.md) |

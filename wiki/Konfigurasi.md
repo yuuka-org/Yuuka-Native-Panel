@@ -23,8 +23,9 @@ Lokasi di server: **`/opt/server-panel/.env`** (permission `600`, owner
 | `DB_PASSWORD` | (random, unik per install) | |
 | `DB_PROVISIONER_USERNAME` | `panel_provisioner` | Privilese `CREATE`/`DROP`/`CREATE USER`/`GRANT` — dipakai menu Database |
 | `DB_PROVISIONER_PASSWORD` | (random, unik per install) | |
-| `SESSION_LIFETIME` | `1800` (detik) | Absolute timeout session |
-| `SESSION_IDLE_TIMEOUT` | `900` (detik) | Idle timeout session |
+| `SESSION_LIFETIME` | `43200` (detik) | Absolute timeout sesi PHP (diperpanjang otomatis lewat refresh token bila "Ingat perangkat ini" dicentang) |
+| `SESSION_IDLE_TIMEOUT` | `3600` (detik) | Idle timeout sesi PHP (idem) |
+| `SESSION_REFRESH_DAYS` | `14` (hari) | Masa berlaku refresh token (geser, dihitung dari pemakaian terakhir). `0` = matikan. Bisa di-override di Pengaturan > Umum |
 | `SESSION_SECURE_COOKIE` | `1` jika domain panel punya sertifikat SSL, `0` jika belum | Cookie `Secure` flag - browser MENOLAK menyimpan cookie `Secure` lewat HTTP polos, jadi kalau ini `1` sementara panel belum punya HTTPS aktif, login akan selalu terlihat "sukses" di server tapi terus terlempar balik ke `/login` (session tidak pernah benar-benar tersimpan di browser). `module_panel_sync_ssl_env()` (`modules/panel.sh`) menjaga nilai ini tetap sesuai kenyataan secara otomatis setiap kali `install.sh`/`update.sh`/`yp repair panel` jalan - jangan diubah manual kecuali tahu persis apa yang sedang dilakukan. |
 | `PANEL_EXEC_SCRIPT` | `/opt/server-panel/scripts/panel-exec.sh` | Path yang dipanggil `Executor` |
 | `NODEAPPS_HOME` | `/home/nodeapps` | |

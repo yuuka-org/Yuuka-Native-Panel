@@ -66,6 +66,7 @@ return [
         'password' => 'Password',
         'submit' => 'Login',
         'error_required' => 'Username dan password wajib diisi.',
+        'remember' => 'Ingat perangkat ini ({days} hari)',
     ],
     'footer' => [
         'brand' => 'Yuuka Server Panel',
