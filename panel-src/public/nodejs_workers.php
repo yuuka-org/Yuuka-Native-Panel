@@ -45,7 +45,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (InvalidArgumentException|RuntimeException $e) {
         flash('error', $e->getMessage());
     }
-    redirect('/nodejs_workers?id=' . $id . $embedSuffix);
+    // Form cepat di tab Umum (nodejs_settings) kembali ke halaman asalnya.
+    $back = ($_POST['return'] ?? '') === 'settings' ? '/nodejs_settings' : '/nodejs_workers';
+    redirect($back . '?id=' . $id . $embedSuffix);
 }
 
 $workers = NodeWorkerService::listForApp($id);

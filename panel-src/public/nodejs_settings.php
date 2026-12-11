@@ -41,6 +41,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $nodeVersions = NodeService::allowedNodeVersions();
 $activeNodejsTab = 'general';
+$canControl = Rbac::can($user['role'], 'nodejs.control');
+
+// Semua proses yang ditulis ke ecosystem.config.cjs: app utama + worker.
+// Entri apps[] tambahan yang masih ditulis manual di file langsung
+// diimpor ke database di sini, supaya tampil dan tidak hilang saat file
+// digenerate ulang (hanya mencatat - tidak me-redeploy apa pun).
+$adoptedNow = [];
+if ($canControl) {
+    try {
+        $adoptedNow = NodeWorkerService::adoptManualWorkers($app, $user['id']);
+    } catch (Throwable $e) {
+        $adoptedNow = [];
+    }
+}
+$workers = NodeWorkerService::listForApp($id);
+$pm2Map = nodejs_pm2_status_map();
+$procStatus = static function (?array $rt): string {
+    if ($rt === null) {
+        return '<span class="text-muted">tidak berjalan</span>';
+    }
+    return '<span class="status-dot ' . e((string) $rt['status']) . '"></span>' . e((string) $rt['status'])
+        . ' <span class="text-muted">&middot; ' . e((string) round(((int) $rt['memory_bytes']) / 1048576, 1)) . ' MB</span>';
+};
 
 $pageTitle = 'Pengaturan - ' . $app['app_name'];
 include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php');
@@ -124,6 +147,83 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
       <?php endif; ?>
       </fieldset>
     </form>
+  </div>
+</div>
+
+<div class="card stat-card mt-3">
+  <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <span class="fw-semibold">Proses di <code>ecosystem.config.cjs</code> <span class="badge text-bg-secondary"><?= 1 + count($workers) ?></span></span>
+    <span class="d-flex gap-2">
+      <?php if ($canControl): ?>
+      <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="collapse" data-bs-target="#quickAddProc"><i class="bi bi-plus-lg me-1"></i>Tambah Proses</button>
+      <?php endif; ?>
+      <a class="btn btn-sm btn-outline-secondary" href="/nodejs_workers?id=<?= (int) $id ?><?= $embedSuffix ?>"><i class="bi bi-diagram-3 me-1"></i>Kelola di tab Worker</a>
+    </span>
+  </div>
+  <div class="card-body p-0">
+    <?php if ($adoptedNow !== []): ?>
+    <div class="alert alert-success small m-3 mb-0 py-2"><i class="bi bi-check2-circle me-1"></i>Diimpor dari file: <?= e(implode(', ', $adoptedNow)) ?> - sekarang dikelola panel dan tidak akan hilang saat env diubah.</div>
+    <?php endif; ?>
+    <table class="table mb-0 align-middle small">
+      <thead class="table-light"><tr><th>Proses PM2</th><th>Script</th><th>Mode</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code><?= e($app['pm2_name']) ?></code> <span class="badge text-bg-primary ms-1">Utama</span></td>
+          <td><code><?= e($app['start_command']) ?></code></td>
+          <td><?= e($app['exec_mode']) ?> &times; <?= (int) $app['instances'] ?></td>
+          <td><?= $procStatus($pm2Map[$app['pm2_name']] ?? null) ?></td>
+        </tr>
+        <?php foreach ($workers as $w): ?>
+        <tr>
+          <td>
+            <code><?= e($w['pm2_name']) ?></code> <span class="badge text-bg-light border ms-1">Worker</span>
+            <?php if (!$w['is_enabled']): ?><span class="badge text-bg-secondary ms-1">Nonaktif</span><?php endif; ?>
+          </td>
+          <td><code><?= e($w['script']) ?></code><?= $w['args'] ? ' <span class="text-muted">' . e($w['args']) . '</span>' : '' ?></td>
+          <td><?= e($w['exec_mode']) ?> &times; <?= (int) $w['instances'] ?></td>
+          <td><?= $procStatus($w['is_enabled'] ? ($pm2Map[$w['pm2_name']] ?? null) : null) ?></td>
+        </tr>
+        <?php endforeach; ?>
+      </tbody>
+    </table>
+    <?php if ($canControl): ?>
+    <div class="collapse border-top" id="quickAddProc">
+      <form method="post" action="/nodejs_workers?id=<?= (int) $id ?><?= $embedSuffix ?>" class="p-3">
+        <?= Csrf::field() ?>
+        <input type="hidden" name="action" value="create">
+        <input type="hidden" name="return" value="settings">
+        <input type="hidden" name="inherit_env" value="1">
+        <input type="hidden" name="autorestart" value="1">
+        <input type="hidden" name="is_enabled" value="1">
+        <div class="row g-2 align-items-end">
+          <div class="col-md-4">
+            <label class="form-label small mb-1">Nama proses PM2</label>
+            <input type="text" name="pm2_name" class="form-control form-control-sm" pattern="^[a-zA-Z0-9_\-]{1,64}$" maxlength="64" required value="<?= e($app['pm2_name'] . '-worker') ?>">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label small mb-1">Script (relatif ke folder app)</label>
+            <input type="text" name="script" class="form-control form-control-sm" placeholder="src/worker.js" required>
+          </div>
+          <div class="col-md-2">
+            <label class="form-label small mb-1">Exec mode</label>
+            <select name="exec_mode" class="form-select form-select-sm"><option value="fork">fork</option><option value="cluster">cluster</option></select>
+          </div>
+          <div class="col-md-2">
+            <label class="form-label small mb-1">Instances</label>
+            <input type="number" name="instances" class="form-control form-control-sm" min="1" max="32" value="1">
+          </div>
+          <div class="col-md-3">
+            <label class="form-label small mb-1">Max memory</label>
+            <input type="text" name="max_memory_restart" class="form-control form-control-sm" value="512M">
+          </div>
+          <div class="col-md-9">
+            <div class="form-text mb-1">Memakai semua env aplikasi ini (sama seperti app utama). Argumen, cron restart dan override env bisa diatur di tab Worker.</div>
+          </div>
+        </div>
+        <button class="btn btn-sm btn-primary mt-2"><i class="bi bi-plus-lg me-1"></i>Tambah &amp; Terapkan</button>
+      </form>
+    </div>
+    <?php endif; ?>
   </div>
 </div>
 

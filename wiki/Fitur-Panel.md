@@ -435,6 +435,13 @@ ulang `ecosystem.config.cjs` lalu `pm2 start ... --update-env`).
 akan tertimpa pada penerapan berikutnya. Proses tambahan seperti worker
 dikelola di tab **Worker**.
 
+Tab **Settings > Umum** menampilkan semua proses yang ditulis ke
+`ecosystem.config.cjs` (app utama + setiap worker, dengan status PM2) dan
+tombol **Tambah Proses** (nama PM2, script, exec mode, instances, max
+memory; otomatis mewarisi semua env app). Membuka tab ini juga langsung
+mengimpor entri `apps[]` yang masih ditulis manual di file ke database,
+tanpa redeploy.
+
 ### Worker (`nodejs_workers.php`)
 
 Proses PM2 tambahan milik satu aplikasi (queue worker, scheduler, dst.),
