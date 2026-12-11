@@ -17,7 +17,7 @@ Setiap pemanggilan (sukses maupun ditolak) dicatat ke
 |---|---|---|---|
 | `nginx-test` | – | – | `nginx -t` |
 | `nginx-reload` | – | – | `nginx -t` lalu `systemctl reload nginx` |
-| `nginx-write-config` | `<site>` | isi config | Tulis `sites-available/<site>.conf`, validasi `nginx -t`, rollback otomatis ke backup kalau invalid |
+| `nginx-write-config` | `<site>` | isi config | Tulis `sites-available/<site>.conf`, validasi `nginx -t`, rollback otomatis ke backup kalau invalid. Memastikan sertifikat sementara `/etc/nginx/ssl/default.{crt,key}` + `snippets/yuuka-fallback-ssl.conf` ada (dipakai vhost yang SSL-nya belum terbit) |
 | `nginx-enable` | `<site>` | – | Symlink ke `sites-enabled`, validasi, reload |
 | `nginx-disable` | `<site>` | – | Hapus symlink `sites-enabled`, reload |
 | `nginx-delete` | `<site>` | – | Hapus config available+enabled, reload |
@@ -52,7 +52,8 @@ Setiap pemanggilan (sukses maupun ditolak) dicatat ke
 | `cloudflared-start` / `-stop` / `-restart` | – | – | Kontrol service cloudflared |
 | `cloudflared-version` | – | – | `cloudflared --version` |
 | `disk-usage` | – | – | `df` untuk `/` (panel tidak bisa panggil `disk_total_space()` sendiri karena `open_basedir` tidak termasuk `/`) |
-| `fs-mkdir-website` | `<domain>` | – | Buat `/var/www/<domain>/public`, chown `www-data` |
+| `fs-mkdir-website` | `<domain>` | – | Buat `/var/www/<domain>/public` (+ `index.html` halaman default kalau `public/` kosong total), chown `www-data` |
+| `fs-default-index-backfill` | – | – | **Khusus root** (dipanggil `yp repair panel`, tidak ada di whitelist `Executor`): tulis halaman default ke setiap `/var/www/<domain>/public` yang kosong total. Output: domain yang diisi + `TOTAL=<n>` |
 | `fs-remove-website` | `<domain>` | – | Hapus `/var/www/<domain>` (menolak menghapus base dir itu sendiri) |
 | `fs-remove-nodeapp` | `<app>` | – | Hapus `/home/nodeapps/apps/<app>` |
 | `git-clone-website` | `<domain>` `<repo_url>` `[branch]` | – | `git clone --depth 1` langsung ke `/var/www/<domain>` (bukan sub-folder) — repo harus punya folder `public/` sendiri di root-nya (konvensi Laravel/Symfony/dst), itu yang jadi document root. HTTPS saja, token repo privat disisipkan di URL |
@@ -68,7 +69,7 @@ Setiap pemanggilan (sukses maupun ditolak) dicatat ke
 | `files-extract-zip` | `<scope>` `<name>` `[relpath]` | isi ZIP | Ekstrak ZIP yang baru di-upload (belum pernah jadi file fisik) ke folder tujuan, dengan pengecekan zip-slip |
 | `files-extract` | `<scope>` `<name>` `<relpath-zip>` | – | Ekstrak file `.zip` yang **sudah ada di disk** ke folder baru di sebelahnya (nama = nama ZIP tanpa ekstensi) |
 | `files-compress` | `<scope>` `<name>` `<relpath-dir>` `<dest_name.zip>` `<item1>` `[item2...]` | – | Bikin ZIP baru dari beberapa file/folder terpilih (maks 100 item) di direktori yang sama |
-| `files-copy` / `files-move` | `<src_scope>` `<src_name>` `<src_relpath>` `<dest_scope>` `<dest_name>` `<dest_relpath>` `[orphan-confirmed]` | – | Salin/pindah, termasuk lintas website↔website atau nodeapp↔nodeapp (tidak lintas Website↔Node.js) |
+| `files-copy` / `files-move` | `<src_scope>` `<src_name>` `<src_relpath>` `<dest_scope>` `<dest_name>` `<dest_relpath>` `[orphan-confirmed]` | – | Salin/pindah, termasuk lintas website↔website atau nodeapp↔nodeapp. Kalau `dest_relpath` sudah ada, item ditempel sebagai duplikat `nama_N.ext` (N terkecil yang kosong); `move` ke path yang sama = tidak berubah. Baris `FINAL=<relpath akhir>` selalu dicetak |
 | `files-chmod` | `<scope>` `<name>` `<relpath>` `<mode>` `[orphan-confirmed]` | – | `chmod`, 3 digit oktal, digit terakhir (other) tidak boleh punya bit tulis |
 | `files-search` | `<scope>` `<name>` `<query>` | – | `find -iname` dalam scope, maks 500 hasil, timeout 20 detik |
 | `files-trash-list` | `<scope>` `<name>` | – | Isi Recycle Bin scope tsb |

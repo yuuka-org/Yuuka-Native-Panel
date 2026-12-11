@@ -69,6 +69,15 @@ CRUD website statis/PHP native, ditangani `NginxService`:
   `.git` (kecuali dicentang) tidak ikut. Jalankan ulang untuk sinkronisasi.
 - **Salin/pindah lintas Website <-> Node.js** di File Manager diizinkan;
   pemilik file otomatis disesuaikan (www-data / nodeapps).
+- **Halaman default** — website baru (tanpa Git, atau repo Git tanpa folder
+  `public/`) langsung berisi `public/index.html` "It works. Welcome!"
+  (tema gelap, menampilkan domain, document root, status, protokol).
+  Hanya ditulis ke folder `public/` yang **kosong total**, tidak pernah
+  menimpa file apa pun. `yp repair panel` (juga dijalankan `update.sh`)
+  mengisi website lama yang `public/`-nya masih kosong (sebelumnya 403).
+  Saat ZIP aplikasi diekstrak ke folder itu (App Installer / Upload &
+  Extract ZIP), `index.html` default dihapus **hanya kalau isinya masih
+  persis sama** dengan aslinya; yang sudah diedit tetap disimpan.
 - **Node.js: Deploy dari Git** (`git-clone/pull/status-nodeapp`) — isi URL
   repo + branch saat Tambah Aplikasi; repo yang sudah ada di folder app
   terdeteksi otomatis dan punya tombol Pull. **Traffic Analysis** Node.js
@@ -314,7 +323,8 @@ metadata (lihat [Arsitektur](Arsitektur.md) pilar #2).
   diupload), `pm2-deploy` men-scaffold placeholder HTTP server minimal
   (CommonJS atau ESM, dideteksi dari `package.json` app kalau sudah ada)
   supaya app tetap berhasil start alih-alih create gagal total dengan
-  "Script not found".
+  "Script not found". Placeholder ini menyajikan halaman default yang sama
+  dengan website (baris "Entry Script" berisi path script-nya).
 - `updateApp(...)` — edit konfigurasi (Start/Build Command, NODE_ENV,
   Instances, Exec Mode, Autorestart, Watch, Max Memory Restart, versi
   Node.js) lewat tab **Settings > Umum**, langsung redeploy PM2 dengan
@@ -683,6 +693,14 @@ mengekstrak ZIP yang baru di-upload (`files-extract-zip`), ini
 (`files-extract`) untuk ZIP yang **sudah ada di server**. Pilih beberapa
 file/folder (maks 100 item) lalu **Kompres** di toolbar bulk-action untuk
 bikin ZIP baru (`files-compress`) dari item-item tersebut.
+
+**Tempel (copy/cut-paste) ke nama yang sudah ada** — tidak gagal lagi;
+item ditempel sebagai duplikat `nama_1.ext`, `nama_2.ext`, dst. (nomor
+pertama yang masih kosong). Ekstensi ganda tetap utuh (`arsip.tar.gz` →
+`arsip_1.tar.gz`); folder dan dotfile tanpa ekstensi diberi akhiran di
+belakang (`assets_1`, `.env_1`). Cut-paste ke folder yang sama tidak
+mengubah apa pun. Setelah tempel muncul notifikasi info berisi daftar item
+yang namanya diganti.
 
 **Recycle Bin (soft-delete)** — hapus file/folder tidak langsung `rm -rf`,
 tapi dipindah ke `.trash/` tersembunyi di dalam scope

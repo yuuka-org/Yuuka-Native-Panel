@@ -386,6 +386,35 @@ sudah terkunci dan VPS tidak punya console, jalankan update lewat panel
 (**Settings → System → Update**). Tombol itu menjalankan `update.sh`
 tanpa butuh SSH.
 
+## Cloudflare 523/521/525 pada domain yang SSL-nya belum terbit (bukan Tunnel)
+
+**Gejala**: domain di-proxy Cloudflare (awan oranye) dengan mode SSL
+**Full**, website/app baru dibuat, tapi Cloudflare menampilkan error 523
+(atau 521/525) sampai sertifikat Let's Encrypt terbit, atau terus-menerus
+kalau penerbitan gagal.
+
+**Penyebab**: dengan mode Full, Cloudflare menghubungi origin lewat
+HTTPS (port 443). Vhost yang belum punya sertifikat dulu hanya `listen 80`,
+jadi koneksi 443 jatuh ke catch-all HTTPS (`return 444`, koneksi ditutup).
+
+**Perbaikan (otomatis)**: vhost yang SSL-nya belum terbit sekarang juga
+`listen 443 ssl` memakai sertifikat sementara self-signed
+(`snippets/yuuka-fallback-ssl.conf` → `/etc/nginx/ssl/default.crt`).
+Begitu sertifikat Let's Encrypt terbit, config dibuat ulang dengan
+sertifikat asli. Vhost lama yang dibuat sebelum perbaikan ini ditambal
+oleh `update.sh` (modul nginx; dibatalkan otomatis kalau `nginx -t` gagal).
+
+Catatan: mode **Full (strict)** tetap butuh sertifikat asli (atau
+Cloudflare Origin Certificate). Sertifikat self-signed tidak pernah
+dipercaya di mode itu, jadi terbitkan SSL dulu atau pakai mode Full
+sampai sertifikat terbit.
+
+Cek di server:
+
+```bash
+curl -kI --resolve domain.anda:443:127.0.0.1 https://domain.anda/
+```
+
 ## Cloudflare 525 `no suitable key share`: Nginx dengan OpenSSL 3.5
 
 OpenSSL 3.0 bawaan Ubuntu tidak mengenal grup key exchange TLS 1.3 yang

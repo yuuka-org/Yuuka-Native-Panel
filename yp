@@ -572,6 +572,14 @@ cmd_repair_panel() {
     fi
     log_ok "Permission /opt/server-panel diterapkan ulang"
 
+    # Website yang folder public/-nya masih kosong total -> halaman default
+    # (bukan 403 polos dari nginx). Tidak pernah menimpa file apa pun.
+    local backfill_out
+    if backfill_out=$(bash "${PANEL_ROOT}/scripts/panel-exec.sh" fs-default-index-backfill 2>/dev/null); then
+        local n="${backfill_out##*TOTAL=}"
+        [[ "$n" =~ ^[0-9]+$ && "$n" -gt 0 ]] && log_ok "Halaman default ditambahkan ke ${n} website dengan public/ kosong"
+    fi
+
     if id www-data &>/dev/null; then
         usermod -a -G panel www-data
         log_ok "www-data dipastikan ada di grup panel"

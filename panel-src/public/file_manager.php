@@ -216,13 +216,17 @@ function fm_paste_clipboard(string $destScope, string $destName, string $destPat
     set_time_limit(120);
     $ok = 0;
     $failures = [];
+    $renamed = [];
     foreach ($items as $item) {
         $destRelPath = $destPath !== '' ? $destPath . '/' . basename($item) : basename($item);
         try {
-            if ($mode === 'cut') {
-                FileManagerService::move($srcScope, $srcName, $item, $destScope, $destName, $destRelPath, $userId);
-            } else {
-                FileManagerService::copy($srcScope, $srcName, $item, $destScope, $destName, $destRelPath, $userId);
+            // Nama sudah dipakai di tujuan -> panel-exec menempel sebagai
+            // duplikat (nama_1.ext, nama_2.ext, ...) dan mengembalikan path akhirnya.
+            $finalRelPath = $mode === 'cut'
+                ? FileManagerService::move($srcScope, $srcName, $item, $destScope, $destName, $destRelPath, $userId)
+                : FileManagerService::copy($srcScope, $srcName, $item, $destScope, $destName, $destRelPath, $userId);
+            if (basename($finalRelPath) !== basename($destRelPath)) {
+                $renamed[] = basename($item) . ' → ' . basename($finalRelPath);
             }
             $ok++;
         } catch (InvalidArgumentException|RuntimeException $e) {
@@ -230,6 +234,11 @@ function fm_paste_clipboard(string $destScope, string $destName, string $destPat
         }
     }
     fm_flash_bulk_result($ok, $failures, $mode === 'cut' ? 'dipindahkan' : 'disalin');
+    if (!empty($renamed)) {
+        $shown = array_slice($renamed, 0, 10);
+        $more = count($renamed) - count($shown);
+        flash('info', 'Nama sudah ada, ditempel sebagai duplikat: ' . implode('; ', $shown) . ($more > 0 ? " (+{$more} lainnya)" : ''));
+    }
     if ($mode === 'cut' && $ok > 0) {
         unset($_SESSION['fm_clipboard']);
     }

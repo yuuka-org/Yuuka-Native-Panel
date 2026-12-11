@@ -123,10 +123,10 @@ function nginx_build_php_site_config(string $domain, string $phpVersion, string 
         $statusCode = (int) ($options['redirect_status_code'] ?? 301);
         $uriSuffix = ($options['redirect_include_uri_params'] ?? true) ? '$request_uri' : '';
         if (empty($options['ssl_enabled'])) {
+            $listenHttp = nginx_listen_http_with_fallback_ssl();
             return <<<CONF
 server {
-    listen 80;
-    listen [::]:80;
+{$listenHttp}
     server_name {$domain};
     include snippets/acme-challenge.conf;
     return {$statusCode} {$target}{$uriSuffix};
@@ -241,7 +241,7 @@ LOC;
     // since certbot's webroot method always talks to port 80.
     $listen = $ssl
         ? "    listen 443 ssl http2;\n    listen [::]:443 ssl http2;"
-        : "    listen 80;\n    listen [::]:80;";
+        : nginx_listen_http_with_fallback_ssl();
     $acmeInclude = $ssl ? '' : "    include snippets/acme-challenge.conf;\n";
     $sslDirectives = $ssl ? nginx_ssl_cert_directives($domain) . "\n" : '';
     $logSuffix = $ssl ? '-ssl' : '';
@@ -299,7 +299,7 @@ function nginx_build_nodejs_proxy_config(string $domain, int $port, bool $sslEna
 {
     $listen = $sslEnabled
         ? "    listen 443 ssl http2;\n    listen [::]:443 ssl http2;"
-        : "    listen 80;\n    listen [::]:80;";
+        : nginx_listen_http_with_fallback_ssl();
     $acmeInclude = $sslEnabled ? '' : "    include snippets/acme-challenge.conf;\n";
     $sslDirectives = $sslEnabled ? nginx_ssl_cert_directives($domain) . "\n" : '';
     $logSuffix = $sslEnabled ? '-ssl' : '';
@@ -468,6 +468,27 @@ server {
     include snippets/security-headers.conf;
 }
 CONF;
+}
+
+/**
+ * Listen lines for a domain whose Let's Encrypt certificate does NOT exist
+ * yet: port 80 as before PLUS 443 with the server-wide self-signed fallback
+ * certificate (snippets/yuuka-fallback-ssl.conf, created by panel-exec.sh's
+ * ensure_fallback_ssl / modules/nginx.sh).
+ *
+ * Without the 443 listener, a domain behind Cloudflare's proxy with SSL
+ * mode "Full" (Cloudflare -> origin over HTTPS) hit the HTTPS catch-all
+ * (return 444, connection dropped) for as long as the certificate wasn't
+ * issued yet - Cloudflare showed error 523/521/525 right after a site was
+ * created, or for good when issuance failed. Now the site itself answers
+ * on 443 from the first second; once the real certificate exists the
+ * config is regenerated with ssl_enabled and this fallback disappears.
+ * ("Full (strict)" still needs the real certificate - a self-signed one is
+ * never trusted there.)
+ */
+function nginx_listen_http_with_fallback_ssl(): string
+{
+    return "    listen 80;\n    listen [::]:80;\n    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n    include snippets/yuuka-fallback-ssl.conf;";
 }
 
 /** Shared ssl_certificate/protocol/cipher directives - both PHP site and Node.js proxy configs point at the same Let's Encrypt path convention. */

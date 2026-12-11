@@ -327,6 +327,11 @@ final class FileManagerService
         return $entries;
     }
 
+    /**
+     * When $destRelPath is already taken the item is pasted as a
+     * duplicate (name_1.ext, name_2.ext, ...) - returns the path it
+     * actually ended up at.
+     */
     public static function copy(
         string $srcScope,
         string $srcName,
@@ -335,7 +340,7 @@ final class FileManagerService
         string $destName,
         string $destRelPath,
         ?int $userId
-    ): void {
+    ): string {
         self::assertCopyMoveArgs($srcScope, $srcName, $srcRelPath, $destScope, $destName, $destRelPath);
         $args = [$srcScope, $srcName, $srcRelPath, $destScope, $destName, $destRelPath];
         if (self::isOrphanedRootEntry($srcScope, $srcRelPath)) {
@@ -345,9 +350,16 @@ final class FileManagerService
         if (!$result['ok']) {
             throw new RuntimeException('Gagal menyalin: ' . $result['output']);
         }
-        ActivityLog::record($userId, 'files.copy', "Salin: {$srcScope}/{$srcName}/{$srcRelPath} -> {$destScope}/{$destName}/{$destRelPath}");
+        $finalRelPath = self::finalPathFromOutput((string) $result['output'], $destRelPath);
+        ActivityLog::record($userId, 'files.copy', "Salin: {$srcScope}/{$srcName}/{$srcRelPath} -> {$destScope}/{$destName}/{$finalRelPath}");
+        return $finalRelPath;
     }
 
+    /**
+     * When $destRelPath is already taken the item is pasted as a
+     * duplicate (name_1.ext, name_2.ext, ...) - returns the path it
+     * actually ended up at.
+     */
     public static function move(
         string $srcScope,
         string $srcName,
@@ -356,7 +368,7 @@ final class FileManagerService
         string $destName,
         string $destRelPath,
         ?int $userId
-    ): void {
+    ): string {
         self::assertCopyMoveArgs($srcScope, $srcName, $srcRelPath, $destScope, $destName, $destRelPath);
         $args = [$srcScope, $srcName, $srcRelPath, $destScope, $destName, $destRelPath];
         if (self::isOrphanedRootEntry($srcScope, $srcRelPath)) {
@@ -366,7 +378,14 @@ final class FileManagerService
         if (!$result['ok']) {
             throw new RuntimeException('Gagal memindahkan: ' . $result['output']);
         }
-        ActivityLog::record($userId, 'files.move', "Pindah: {$srcScope}/{$srcName}/{$srcRelPath} -> {$destScope}/{$destName}/{$destRelPath}");
+        $finalRelPath = self::finalPathFromOutput((string) $result['output'], $destRelPath);
+        ActivityLog::record($userId, 'files.move', "Pindah: {$srcScope}/{$srcName}/{$srcRelPath} -> {$destScope}/{$destName}/{$finalRelPath}");
+        return $finalRelPath;
+    }
+
+    private static function finalPathFromOutput(string $output, string $fallback): string
+    {
+        return preg_match('/^FINAL=(.+)$/m', $output, $m) ? trim($m[1]) : $fallback;
     }
 
     private static function assertCopyMoveArgs(

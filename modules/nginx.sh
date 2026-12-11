@@ -174,16 +174,68 @@ EOF
 # Dengan default_server eksplisit, host tak dikenal ditutup (444) dan panel
 # hanya melayani server_name-nya sendiri. Sertifikat self-signed hanya agar
 # handshake bisa selesai; tidak pernah dipercaya klien.
+# Self-signed fallback certificate + snippets/yuuka-fallback-ssl.conf.
+# Mirrors panel-exec.sh's ensure_fallback_ssl() exactly (same paths) - used
+# by the HTTPS catch-all below AND by every vhost whose Let's Encrypt
+# certificate isn't issued yet (nginx_listen_http_with_fallback_ssl() in
+# app/scripts/nginx.php).
+module_nginx_fallback_ssl_cert() {
+    local dir="/etc/nginx/ssl" snippet="/etc/nginx/snippets/yuuka-fallback-ssl.conf"
+    command_exists openssl || return 1
+    mkdir -p "$dir" /etc/nginx/snippets
+    if [[ ! -s "${dir}/default.crt" || ! -s "${dir}/default.key" ]]; then
+        openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=yuuka-default" \
+            -keyout "${dir}/default.key" -out "${dir}/default.crt" >/dev/null 2>&1 || return 1
+        chmod 600 "${dir}/default.key"
+    fi
+    write_file_if_changed "$snippet" <<EOF || true
+# Dikelola Yuuka Panel - sertifikat sementara (self-signed) untuk domain yang
+# sertifikat Let's Encrypt-nya belum terbit. Cukup untuk Cloudflare SSL "Full".
+ssl_certificate     ${dir}/default.crt;
+ssl_certificate_key ${dir}/default.key;
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_ciphers HIGH:!aNULL:!MD5;
+EOF
+}
+
+# Vhost lama yang dibuat sebelum fallback 443 ada (hanya `listen 80`):
+# tambahkan listener 443 + sertifikat sementara supaya Cloudflare (SSL
+# "Full") tidak lagi kena catch-all 444 -> error 52x. Hanya menyentuh file
+# yang digenerate panel (site-*/node-*) dengan tepat satu server block dan
+# belum punya listen 443; dibatalkan seluruhnya kalau nginx -t gagal.
+module_nginx_fallback_ssl_existing_vhosts() {
+    [[ -s /etc/nginx/snippets/yuuka-fallback-ssl.conf ]] || return 0
+    local f bak_dir
+    local -a patched=()
+    bak_dir=$(mktemp -d)
+    for f in /etc/nginx/sites-available/site-*.conf /etc/nginx/sites-available/node-*.conf; do
+        [[ -f "$f" ]] || continue
+        grep -q 'listen[[:space:]]\+443' "$f" && continue
+        [[ $(grep -c '^server[[:space:]]*{' "$f") -eq 1 ]] || continue
+        [[ $(grep -c '^[[:space:]]*listen \[::\]:80;' "$f") -eq 1 ]] || continue
+        cp -a "$f" "${bak_dir}/$(basename "$f")"
+        sed -i 's|^\([[:space:]]*\)listen \[::\]:80;|&\n\1listen 443 ssl http2;\n\1listen [::]:443 ssl http2;\n\1include snippets/yuuka-fallback-ssl.conf;|' "$f"
+        patched+=("$f")
+    done
+    if [[ ${#patched[@]} -eq 0 ]]; then
+        rm -rf "$bak_dir"
+        return 0
+    fi
+    if nginx -t >>"$INSTALL_LOG_FILE" 2>&1; then
+        systemctl reload nginx 2>/dev/null || true
+        log_ok "Listener HTTPS sementara ditambahkan ke ${#patched[@]} vhost yang SSL-nya belum terbit"
+    else
+        for f in "${patched[@]}"; do cp -a "${bak_dir}/$(basename "$f")" "$f"; done
+        log_warn "Penambahan listener HTTPS sementara membuat nginx -t gagal - dikembalikan"
+    fi
+    rm -rf "$bak_dir"
+}
+
 module_nginx_default_ssl_catchall() {
     local dir="/etc/nginx/ssl" conf="/etc/nginx/conf.d/00-yuuka-default-ssl.conf"
     command_exists openssl || { log_warn "openssl tidak ada, catch-all HTTPS dilewati"; return 0; }
-    mkdir -p "$dir" /etc/nginx/conf.d
-    if [[ ! -s "${dir}/default.crt" || ! -s "${dir}/default.key" ]]; then
-        openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=yuuka-default" \
-            -keyout "${dir}/default.key" -out "${dir}/default.crt" >/dev/null 2>&1 \
-            || { log_warn "Gagal membuat sertifikat default, catch-all HTTPS dilewati"; return 0; }
-        chmod 600 "${dir}/default.key"
-    fi
+    mkdir -p /etc/nginx/conf.d
+    module_nginx_fallback_ssl_cert || { log_warn "Gagal membuat sertifikat default, catch-all HTTPS dilewati"; return 0; }
     # default_server 443 milik konfigurasi lain (manual) -> jangan bentrok.
     if grep -rlsE "listen[^;]*443[^;]*default_server" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null \
         | grep -qv "00-yuuka-default-ssl.conf"; then
@@ -193,8 +245,8 @@ module_nginx_default_ssl_catchall() {
     write_file_if_changed "$conf" <<EOF
 # Dikelola Yuuka Panel - host HTTPS tak dikenal tidak boleh jatuh ke vhost panel.
 server {
-    listen 443 ssl default_server;
-    listen [::]:443 ssl default_server;
+    listen 443 ssl http2 default_server;
+    listen [::]:443 ssl http2 default_server;
     server_name _;
     ssl_certificate     ${dir}/default.crt;
     ssl_certificate_key ${dir}/default.key;
@@ -239,4 +291,5 @@ module_nginx_run_all() {
     module_nginx_snippets
     module_nginx_hardening
     module_nginx_default_ssl_catchall
+    module_nginx_fallback_ssl_existing_vhosts
 }

@@ -154,6 +154,34 @@ op_nginx_reload() {
     systemctl reload nginx
 }
 
+# Mirrors modules/nginx.sh's module_nginx_fallback_ssl_cert() exactly. Vhosts
+# whose Let's Encrypt certificate isn't issued yet still listen on 443 with
+# this self-signed certificate (nginx_listen_http_with_fallback_ssl()), so
+# Cloudflare SSL "Full" reaches the site instead of the 444 catch-all.
+# Created on demand here so a server installed before this existed doesn't
+# fail `nginx -t` on the include.
+ensure_fallback_ssl() {
+    local dir="/etc/nginx/ssl" snippet="${NGINX_SNIPPETS}/yuuka-fallback-ssl.conf"
+    if [[ ! -s "${dir}/default.crt" || ! -s "${dir}/default.key" ]]; then
+        mkdir -p "$dir"
+        openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=yuuka-default" \
+            -keyout "${dir}/default.key" -out "${dir}/default.crt" >/dev/null 2>&1 || return 0
+        chmod 600 "${dir}/default.key"
+    fi
+    if [[ ! -s "$snippet" ]]; then
+        mkdir -p "$NGINX_SNIPPETS"
+        cat > "$snippet" <<EOF
+# Dikelola Yuuka Panel - sertifikat sementara (self-signed) untuk domain yang
+# sertifikat Let's Encrypt-nya belum terbit. Cukup untuk Cloudflare SSL "Full".
+ssl_certificate     ${dir}/default.crt;
+ssl_certificate_key ${dir}/default.key;
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_ciphers HIGH:!aNULL:!MD5;
+EOF
+        chmod 644 "$snippet"
+    fi
+}
+
 op_nginx_write_config() {
     local site="$1"
     require_match "$site" "$RE_SITENAME" "sitename"
@@ -174,6 +202,8 @@ op_nginx_write_config() {
         previous_backup=$(mktemp)
         cp -a "$target" "$previous_backup"
     fi
+
+    ensure_fallback_ssl
 
     mv "$tmp" "$target"
     chown root:root "$target"
@@ -594,25 +624,33 @@ op_pm2_deploy() {
             if [[ -f "${app_dir}/package.json" ]] && grep -q '"type"[[:space:]]*:[[:space:]]*"module"' "${app_dir}/package.json" 2>/dev/null; then
                 is_esm=1
             fi
+            # Serves the same default landing page websites get (see
+            # default_index_html), embedded as base64 so no extra file is
+            # needed next to the script.
+            local page_b64 import_line
+            page_b64=$(default_index_html "Entry Script" "$script_rel" \
+                "Replace ${script_rel} with your application code, then redeploy the app from the panel." | base64 -w0)
             if [[ "$is_esm" == "1" ]]; then
-                cat > "$script_path" <<'TEMPLATE_EOF'
-import http from 'node:http';
-const port = process.env.PORT || 3000;
-http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('Yuuka Panel: template default aktif. Ganti file ini dengan kode aplikasi Anda lalu redeploy.\n');
-}).listen(port, () => console.log(`[template] listening on port ${port}`));
-TEMPLATE_EOF
+                import_line="import http from 'node:http';"
             else
-                cat > "$script_path" <<'TEMPLATE_EOF'
-const http = require('node:http');
+                import_line="const http = require('node:http');"
+            fi
+            {
+                printf '%s\n' "// yuuka-default-index: placeholder dari Yuuka Panel - ganti dengan kode aplikasi Anda lalu redeploy."
+                printf '%s\n' "$import_line"
+                printf "const page = Buffer.from('%s', 'base64');\n" "$page_b64"
+                cat <<'TEMPLATE_EOF'
 const port = process.env.PORT || 3000;
 http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('Yuuka Panel: template default aktif. Ganti file ini dengan kode aplikasi Anda lalu redeploy.\n');
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': page.length,
+    'Cache-Control': 'no-store',
+  });
+  res.end(req.method === 'HEAD' ? undefined : page);
 }).listen(port, () => console.log(`[template] listening on port ${port}`));
 TEMPLATE_EOF
-            fi
+            } > "$script_path"
             chown -R nodeapps:nodeapps "$app_dir"
         fi
     fi
@@ -1701,12 +1739,350 @@ op_cloudflared_version() {
 # ---------------------------------------------------------------------------
 # Filesystem helpers (confined to fixed base directories)
 # ---------------------------------------------------------------------------
+# Default landing page ("It works. Welcome!") shown by a brand-new site
+# until the operator uploads real files: written into an EMPTY public/ of
+# a PHP/HTML website (op_fs_mkdir_website, op_git_clone_website when the
+# repo has no public/, fs-default-index-backfill) and served by the Node
+# placeholder server (op_pm2_deploy). Never overwrites anything. The
+# marker comment on line 2 identifies an untouched copy.
+#   $1 = label of the path row   $2 = path shown   $3 = "Next step" text
+# All three are HTML-escaped here.
+default_index_html() {
+    local label root next html restore=0
+    label=$(html_escape "$1"); root=$(html_escape "$2"); next=$(html_escape "$3")
+    html=$(cat <<'DEFAULT_INDEX_EOF'
+<!DOCTYPE html>
+<!-- yuuka-default-index: halaman default Yuuka Panel, aman diganti/dihapus -->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="theme-color" content="#09090b">
+    <title>Welcome | Default Server Page</title>
+
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 24px;
+            background: #09090b;
+            color: #fafafa;
+            font-family: Inter, -apple-system, BlinkMacSystemFont,
+                "Segoe UI", sans-serif;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 650px;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 35px;
+        }
+
+        .brand-icon {
+            width: 42px;
+            height: 42px;
+            display: grid;
+            place-items: center;
+            border: 1px solid #27272a;
+            border-radius: 12px;
+            background: #18181b;
+            color: #a1a1aa;
+            font-size: 20px;
+        }
+
+        .brand-name {
+            font-size: 15px;
+            font-weight: 650;
+            letter-spacing: -.3px;
+        }
+
+        .brand-label {
+            display: block;
+            color: #71717a;
+            font-size: 11px;
+            margin-top: 3px;
+        }
+
+        .panel {
+            padding: 38px;
+            border: 1px solid #27272a;
+            border-radius: 16px;
+            background: #111113;
+        }
+
+        .status {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 11px;
+            border: 1px solid #3f3f46;
+            border-radius: 30px;
+            color: #a1a1aa;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: .5px;
+            text-transform: uppercase;
+        }
+
+        .status-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #22c55e;
+            box-shadow: 0 0 10px #22c55e66;
+        }
+
+        h1 {
+            margin-top: 25px;
+            font-size: clamp(28px, 5vw, 38px);
+            letter-spacing: -1.5px;
+            line-height: 1.2;
+        }
+
+        .description {
+            margin-top: 16px;
+            color: #a1a1aa;
+            font-size: 14px;
+            line-height: 1.8;
+        }
+
+        .divider {
+            height: 1px;
+            margin: 30px 0;
+            background: #27272a;
+        }
+
+        .info-title {
+            margin-bottom: 16px;
+            color: #71717a;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+        }
+
+        .info {
+            display: flex;
+            justify-content: space-between;
+            gap: 15px;
+            padding: 12px 0;
+            border-bottom: 1px solid #27272a;
+            font-size: 13px;
+        }
+
+        .info:last-child {
+            border: 0;
+        }
+
+        .info span:first-child {
+            color: #71717a;
+        }
+
+        .info span:last-child {
+            color: #d4d4d8;
+            font-family: monospace;
+            text-align: right;
+            overflow-wrap: anywhere;
+        }
+
+        .notice {
+            margin-top: 25px;
+            padding: 15px;
+            border: 1px solid #27272a;
+            border-radius: 9px;
+            background: #18181b;
+            color: #a1a1aa;
+            font-size: 12px;
+            line-height: 1.7;
+        }
+
+        footer {
+            margin-top: 24px;
+            color: #52525b;
+            font-size: 11px;
+            text-align: center;
+        }
+
+        @media (max-width: 480px) {
+            .panel {
+                padding: 25px 20px;
+            }
+
+            .info {
+                flex-direction: column;
+                gap: 5px;
+            }
+
+            .info span:last-child {
+                text-align: left;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <main class="container">
+
+        <div class="brand">
+            <div class="brand-icon">⌘</div>
+            <div>
+                <div class="brand-name">Web Server</div>
+                <span class="brand-label">Default Server Page</span>
+            </div>
+        </div>
+
+        <section class="panel">
+
+            <div class="status">
+                <span class="status-dot"></span>
+                Server Online
+            </div>
+
+            <h1>It works. Welcome!</h1>
+
+            <p class="description">
+                Your web server is running successfully and this domain
+                is responding to requests. This is the default index page
+                served by the web hosting environment.
+            </p>
+
+            <div class="divider"></div>
+
+            <div class="info-title">Server Information</div>
+
+            <div class="info">
+                <span>Domain</span>
+                <span id="hostname">Loading...</span>
+            </div>
+
+            <div class="info">
+                <span>{{ROOT_LABEL}}</span>
+                <span>{{DOCUMENT_ROOT}}</span>
+            </div>
+
+            <div class="info">
+                <span>Server Status</span>
+                <span>Operational</span>
+            </div>
+
+            <div class="info">
+                <span>Protocol</span>
+                <span id="protocol">HTTPS</span>
+            </div>
+
+            <div class="notice">
+                <strong>Next step:</strong>
+                {{NEXT_STEP}}
+            </div>
+
+        </section>
+
+        <footer>
+            Powered by Web Server Infrastructure
+            <br><br>
+            &copy; <span id="year"></span> All rights reserved.
+        </footer>
+
+    </main>
+
+    <script>
+        document.getElementById("hostname").textContent =
+            window.location.hostname || "localhost";
+
+        document.getElementById("protocol").textContent =
+            window.location.protocol.replace(":", "").toUpperCase();
+
+        document.getElementById("year").textContent =
+            new Date().getFullYear();
+    </script>
+</body>
+</html>
+DEFAULT_INDEX_EOF
+)
+    # bash 5.2+: '&' in a ${var//pat/rep} replacement would mean "the
+    # match" - the escaped values above contain '&amp;' etc.
+    if shopt -q patsub_replacement 2>/dev/null; then shopt -u patsub_replacement; restore=1; fi
+    html=${html//'{{ROOT_LABEL}}'/$label}
+    html=${html//'{{DOCUMENT_ROOT}}'/$root}
+    html=${html//'{{NEXT_STEP}}'/$next}
+    (( restore )) && shopt -s patsub_replacement
+    printf '%s\n' "$html"
+}
+
+html_escape() {
+    local s="$1" restore=0
+    if shopt -q patsub_replacement 2>/dev/null; then shopt -u patsub_replacement; restore=1; fi
+    s=${s//&/&amp;}; s=${s//</&lt;}; s=${s//>/&gt;}; s=${s//\"/&quot;}
+    (( restore )) && shopt -s patsub_replacement
+    printf '%s' "$s"
+}
+
+website_default_index_html() {
+    default_index_html "Document Root" "/public" \
+        "Replace this default index.html file with your website application files to publish your own website."
+}
+
+# Writes the default page into a website's public/ ONLY when that folder
+# is completely empty (hidden files count as content).
+website_write_default_index() {
+    local public_dir="$1"
+    [[ -d "$public_dir" ]] || return 0
+    [[ -z "$(find "$public_dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] || return 0
+    website_default_index_html > "${public_dir}/index.html"
+    chmod 644 "${public_dir}/index.html"
+}
+
+# Removes <dir>/index.html only when it is still byte-for-byte the
+# untouched default page - so real content (e.g. an app installer's
+# index.php) doesn't end up with the placeholder lying next to it. Any
+# edit by the operator, however small, keeps the file.
+remove_untouched_default_index() {
+    local f="${1}/index.html"
+    [[ -f "$f" && ! -L "$f" ]] || return 0
+    if cmp -s "$f" <(website_default_index_html); then
+        rm -f -- "$f"
+    fi
+    return 0
+}
+
+# Root-only maintenance op (called by 'yp repair panel', NOT whitelisted in
+# Executor.php): gives every existing website whose public/ is still
+# completely empty the default page instead of nginx's bare 403.
+op_fs_default_index_backfill() {
+    local pub domain n=0
+    for pub in "${WWW_BASE}"/*/public; do
+        [[ -d "$pub" && ! -L "$pub" ]] || continue
+        domain=$(basename "$(dirname "$pub")")
+        [[ "$domain" =~ $RE_DOMAIN ]] || continue
+        [[ -z "$(find "$pub" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] || continue
+        website_write_default_index "$pub"
+        chown -R www-data:www-data "$pub"
+        echo "$domain"; n=$((n + 1))
+    done
+    echo "TOTAL=${n}"
+}
+
 op_fs_mkdir_website() {
     local domain="$1"
     require_match "$domain" "$RE_DOMAIN" "domain"
     local dir="${WWW_BASE}/${domain}"
     require_path_within "$dir" "$WWW_BASE" >/dev/null
     mkdir -p "${dir}/public"
+    website_write_default_index "${dir}/public"
     chown -R www-data:www-data "$dir"
     chmod 750 "$dir"
     echo "$dir"
@@ -1747,7 +2123,10 @@ op_git_clone_website() {
     fi
     rm -f "/tmp/git-clone-out.$$"
 
-    [[ -n "${GIT_BASE:-}" ]] || mkdir -p "${dir}/public"
+    if [[ -z "${GIT_BASE:-}" ]]; then
+        mkdir -p "${dir}/public"
+        website_write_default_index "${dir}/public"
+    fi
     chown -R "${GIT_OWNER:-www-data:www-data}" "$dir"
     chmod 750 "$dir"
     fm_reapply_terminal_acl "$dir"
@@ -2216,6 +2595,7 @@ op_files_extract_zip() {
         fail "ZIP ditolak: berisi entry yang mencoba keluar dari direktori tujuan"
     fi
 
+    remove_untouched_default_index "$target_dir"
     shopt -s dotglob nullglob
     cp -a "$tmp_extract"/* "$target_dir"/
     shopt -u dotglob nullglob
@@ -2352,6 +2732,41 @@ fm_scope_family() {
     esac
 }
 
+# First free name in <dir> for a pasted item whose name is taken:
+# "laporan.pdf" -> "laporan_1.pdf", "laporan_2.pdf", ...; double
+# extensions stay together ("arsip.tar.gz" -> "arsip_1.tar.gz"). Folders
+# and dotfiles without a further dot get the suffix at the end
+# (".env" -> ".env_1", "assets" -> "assets_1").
+fm_unique_name() {
+    local dir="$1" name="$2" kind="$3" stem ext="" i candidate
+    stem="$name"
+    if [[ "$kind" != "dir" ]]; then
+        local lower="${name,,}" e
+        for e in .tar.gz .tar.bz2 .tar.xz .tar.zst .tar.lz .tar.lzma; do
+            if [[ "$lower" == *?"$e" ]]; then
+                ext="${name: -${#e}}"; stem="${name:0:${#name}-${#e}}"
+                break
+            fi
+        done
+        if [[ -z "$ext" ]]; then
+            local body="$name" lead=""
+            if [[ "$name" == .* ]]; then lead="."; body="${name:1}"; fi
+            if [[ "$body" == *.* && "${body##*.}" != "" && "${body%.*}" != "" ]]; then
+                ext=".${body##*.}"; stem="${lead}${body%.*}"
+            fi
+        fi
+    fi
+    for ((i = 1; i <= 9999; i++)); do
+        candidate="${stem}_${i}${ext}"
+        (( ${#candidate} <= 255 )) || fail "Nama hasil duplikat terlalu panjang: ${candidate}"
+        if [[ ! -e "${dir}/${candidate}" && ! -L "${dir}/${candidate}" ]]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    fail "Tidak ada nama duplikat yang tersedia untuk ${name}"
+}
+
 _fm_copy_or_move() {
     local mode="$1" src_scope="$2" src_name="$3" src_relpath="$4" dest_scope="$5" dest_name="$6" dest_relpath="$7" orphan_confirmed="${8:-}"
 
@@ -2383,7 +2798,23 @@ _fm_copy_or_move() {
     local dest_target dest_base
     dest_target=$(fm_resolve_target "$dest_scope" "$dest_name" "$dest_relpath")
     dest_base=$(fm_resolve_base "$dest_scope" "$dest_name")
-    [[ -e "$dest_target" ]] && fail "Sudah ada item di tujuan: $dest_relpath"
+    if [[ -e "$dest_target" || -L "$dest_target" ]]; then
+        # Cut + paste back into the very same folder: nothing to do.
+        if [[ "$mode" == "move" && "$src_target" == "$dest_target" ]]; then
+            echo "FINAL=${dest_relpath}"
+            echo "OK: ${mode} $src_relpath -> $dest_relpath (tidak berubah)"
+            return 0
+        fi
+        # Name taken -> paste as a duplicate: name_1.ext, name_2.ext, ...
+        local unique_name
+        unique_name=$(fm_unique_name "$(dirname "$dest_target")" "$(basename "$dest_target")" "$([[ -d "$src_target" && ! -L "$src_target" ]] && echo dir || echo file)")
+        if [[ "$dest_relpath" == */* ]]; then
+            dest_relpath="${dest_relpath%/*}/${unique_name}"
+        else
+            dest_relpath="$unique_name"
+        fi
+        dest_target=$(fm_resolve_target "$dest_scope" "$dest_name" "$dest_relpath")
+    fi
 
     # Refuse a self-referential copy/move (dest nested inside src) - `cp
     # -a` into your own descendant can recurse into corrupted/unbounded
@@ -2404,6 +2835,7 @@ _fm_copy_or_move() {
     dest_owner=$(fm_owner_for_scope "$dest_scope")
     chown -R "$dest_owner" "$dest_target"
     fm_reapply_terminal_acl "$dest_target"
+    echo "FINAL=${dest_relpath}"
     echo "OK: ${mode} $src_relpath -> $dest_relpath"
 }
 
@@ -3116,6 +3548,7 @@ case "$SUBCOMMAND" in
     cloudflared-version)   op_cloudflared_version ;;
     disk-usage)            op_disk_usage ;;
     fs-mkdir-website)      op_fs_mkdir_website "$@" ;;
+    fs-default-index-backfill) op_fs_default_index_backfill ;;
     git-clone-website)     op_git_clone_website "$@" ;;
     git-pull-website)      op_git_pull_website "$@" ;;
     git-status-website)    op_git_status_website "$@" ;;
