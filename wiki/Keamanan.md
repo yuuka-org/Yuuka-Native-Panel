@@ -38,6 +38,14 @@ Dari header komentar file itu sendiri (`panel-src/scripts/panel-exec.sh:10-22`) 
 - Setiap pemanggilan dicatat ke audit log dengan timestamp, uid pemanggil,
   dan subcommand — **tidak pernah** dengan payload rahasia (nilai env,
   token).
+- File di folder yang bisa diubah user lain (`/home/nodeapps/.pm2/logs`,
+  folder app Node.js, `public/` website) **tidak pernah** dibaca, ditulis
+  atau dipotong sebagai root. Gunakan `run_as_user <user> <cmd...>` /
+  `write_new_file_as <user> <path>` (sebagai `nodeapps` / `www-data`).
+  Root mengikuti symlink, jadi `App.log -> /etc/shadow` yang ditanam kode
+  aplikasi dulu membuat viewer log menampilkan `/etc/shadow` dan rotasi
+  log mengosongkannya. Sebagai user pemilik folder, symlink seperti itu
+  hanya menjangkau file yang memang bisa diakses user tersebut.
 
 ## Alur Privilege Bridge
 

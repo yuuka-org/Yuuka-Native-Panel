@@ -527,6 +527,25 @@ op_nginx_delete() {
 # ---------------------------------------------------------------------------
 # PM2 / Node.js operations - always executed as the 'nodeapps' user
 # ---------------------------------------------------------------------------
+
+# Runs one command (argv, no shell string) as an unprivileged user. Used
+# for every read/write inside a directory that user (and therefore the
+# code it runs - Node apps, PHP sites) can modify: symlinks planted there
+# then only ever reach what that user could access anyway, never what
+# root can.
+run_as_user() {
+    local user="$1"; shift
+    (cd / && runuser -u "$user" -- "$@")
+}
+
+# Creates a NEW file (fails if the path already exists) from stdin, as
+# <user>, creating missing parent directories as that user too.
+write_new_file_as() {
+    local user="$1" path="$2" mode="${3:-644}"
+    run_as_user "$user" sh -c 'set -C; umask 022; mkdir -p -- "$(dirname -- "$1")" && cat > "$1" && chmod "$2" -- "$1"' \
+        sh "$path" "$mode"
+}
+
 as_nodeapps() {
     # cd into a directory 'nodeapps' can always access first: this process
     # inherits whatever cwd panel-exec.sh itself was started with (which may
@@ -557,8 +576,11 @@ rotate_pm2_log() {
     [[ -s "$live_log" ]] || return 0
     local ts
     ts=$(date +%Y%m%d%H%M%S%3N)
-    cp -p "$live_log" "${PM2_LOG_DIR}/${app}${ts}.log" 2>/dev/null || true
-    : > "$live_log"
+    # As nodeapps, never root: PM2_LOG_DIR is writable by every app's code,
+    # so a planted "<app>.log -> /etc/passwd" symlink would otherwise make
+    # root copy and then TRUNCATE the link target.
+    run_as_user nodeapps sh -c '[ -L "$1" ] && exit 0; cp -p -- "$1" "$2" 2>/dev/null; : > "$1"' \
+        sh "$live_log" "${PM2_LOG_DIR}/${app}${ts}.log" || true
 }
 
 # Prints the "name" of every entry in an app's ecosystem.config.cjs, one
@@ -618,8 +640,7 @@ op_pm2_deploy() {
     script_rel=$(as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(String(c.apps[0].script))' '${app_dir}/ecosystem.config.cjs'" 2>/dev/null) || script_rel=""
     if [[ -n "$script_rel" ]]; then
         script_path=$(require_path_within "${app_dir}/${script_rel}" "$app_dir")
-        if [[ ! -e "$script_path" ]]; then
-            mkdir -p "$(dirname "$script_path")"
+        if [[ ! -e "$script_path" && ! -L "$script_path" ]]; then
             local is_esm=0
             if [[ -f "${app_dir}/package.json" ]] && grep -q '"type"[[:space:]]*:[[:space:]]*"module"' "${app_dir}/package.json" 2>/dev/null; then
                 is_esm=1
@@ -650,7 +671,7 @@ http.createServer((req, res) => {
   res.end(req.method === 'HEAD' ? undefined : page);
 }).listen(port, () => console.log(`[template] listening on port ${port}`));
 TEMPLATE_EOF
-            } > "$script_path"
+            } | write_new_file_as nodeapps "$script_path" 640 || true
             chown -R nodeapps:nodeapps "$app_dir"
         fi
     fi
@@ -804,7 +825,7 @@ op_pm2_logs() {
     require_match "$lines" "$RE_LINES" "lines"
     [[ "$lines" -le 1000 ]] || lines=1000
     local live_log="${PM2_LOG_DIR}/${app}.log"
-    [[ -f "$live_log" ]] && tail -n "$lines" "$live_log"
+    [[ -f "$live_log" ]] && run_as_user nodeapps tail -n "$lines" -- "$live_log"
     return 0
 }
 
@@ -817,7 +838,7 @@ op_pm2_logs_size() {
     require_match "$app" "$RE_APPNAME" "appname"
     local live_log="${PM2_LOG_DIR}/${app}.log"
     if [[ -f "$live_log" ]]; then
-        stat -c%s "$live_log"
+        run_as_user nodeapps stat -c%s -- "$live_log"
     else
         echo "0"
     fi
@@ -837,7 +858,7 @@ op_pm2_logs_tail() {
         return 0
     fi
     local size
-    size=$(stat -c%s "$live_log")
+    size=$(run_as_user nodeapps stat -c%s -- "$live_log")
     # File is smaller than the offset we were tracking - it was rotated
     # (a start/restart happened) since the last poll, so that offset no
     # longer means anything against this now-different file. Start over.
@@ -845,7 +866,7 @@ op_pm2_logs_tail() {
         offset=0
     fi
     echo "$size"
-    tail -c "+$((offset + 1))" "$live_log"
+    run_as_user nodeapps tail -c "+$((offset + 1))" -- "$live_log"
 }
 
 # Archived run files for $app, newest first - filename alone doubles as
@@ -870,7 +891,7 @@ op_pm2_logs_read_archive() {
     local path
     path=$(require_path_within "${PM2_LOG_DIR}/${file}" "$PM2_LOG_DIR")
     [[ -f "$path" ]] || fail "File log tidak ditemukan"
-    tail -n "$lines" "$path"
+    run_as_user nodeapps tail -n "$lines" -- "$path"
 }
 
 op_pm2_flush() {
@@ -2038,12 +2059,13 @@ website_default_index_html() {
 
 # Writes the default page into a website's public/ ONLY when that folder
 # is completely empty (hidden files count as content).
+# Written as www-data (the folder's owner), never root - see run_as_user.
+# Returns 1 when nothing was written.
 website_write_default_index() {
     local public_dir="$1"
-    [[ -d "$public_dir" ]] || return 0
-    [[ -z "$(find "$public_dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] || return 0
-    website_default_index_html > "${public_dir}/index.html"
-    chmod 644 "${public_dir}/index.html"
+    [[ -d "$public_dir" && ! -L "$public_dir" ]] || return 1
+    [[ -z "$(find "$public_dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] || return 1
+    website_default_index_html | write_new_file_as www-data "${public_dir}/index.html" 644 2>/dev/null
 }
 
 # Removes <dir>/index.html only when it is still byte-for-byte the
@@ -2068,9 +2090,7 @@ op_fs_default_index_backfill() {
         [[ -d "$pub" && ! -L "$pub" ]] || continue
         domain=$(basename "$(dirname "$pub")")
         [[ "$domain" =~ $RE_DOMAIN ]] || continue
-        [[ -z "$(find "$pub" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] || continue
-        website_write_default_index "$pub"
-        chown -R www-data:www-data "$pub"
+        website_write_default_index "$pub" || continue
         echo "$domain"; n=$((n + 1))
     done
     echo "TOTAL=${n}"
@@ -2082,9 +2102,9 @@ op_fs_mkdir_website() {
     local dir="${WWW_BASE}/${domain}"
     require_path_within "$dir" "$WWW_BASE" >/dev/null
     mkdir -p "${dir}/public"
-    website_write_default_index "${dir}/public"
     chown -R www-data:www-data "$dir"
     chmod 750 "$dir"
+    website_write_default_index "${dir}/public" || true
     echo "$dir"
 }
 
@@ -2123,12 +2143,10 @@ op_git_clone_website() {
     fi
     rm -f "/tmp/git-clone-out.$$"
 
-    if [[ -z "${GIT_BASE:-}" ]]; then
-        mkdir -p "${dir}/public"
-        website_write_default_index "${dir}/public"
-    fi
+    [[ -n "${GIT_BASE:-}" ]] || mkdir -p "${dir}/public"
     chown -R "${GIT_OWNER:-www-data:www-data}" "$dir"
     chmod 750 "$dir"
+    [[ -n "${GIT_BASE:-}" ]] || website_write_default_index "${dir}/public" || true
     fm_reapply_terminal_acl "$dir"
     echo "$dir"
 }
