@@ -171,10 +171,20 @@ module_terminal_apply_acls() {
 
     mkdir -p "$TERMINAL_WWW_BASE" "$TERMINAL_NODEAPPS_BASE"
 
-    setfacl -R -m "u:${TERMINAL_USER}:rwX" -d -m "u:${TERMINAL_USER}:rwX" "$TERMINAL_WWW_BASE" \
+    # -P: never follow a symlink planted inside the tree.
+    setfacl -P -R -m "u:${TERMINAL_USER}:rwX" -d -m "u:${TERMINAL_USER}:rwX" "$TERMINAL_WWW_BASE" \
         || log_warn "Gagal menerapkan ACL ke ${TERMINAL_WWW_BASE}"
-    setfacl -R -m "u:${TERMINAL_USER}:rwX" -d -m "u:${TERMINAL_USER}:rwX" "$TERMINAL_NODEAPPS_BASE" \
+    setfacl -P -R -m "u:${TERMINAL_USER}:rwX" -d -m "u:${TERMINAL_USER}:rwX" "$TERMINAL_NODEAPPS_BASE" \
         || log_warn "Gagal menerapkan ACL ke ${TERMINAL_NODEAPPS_BASE}"
+
+    # The reverse direction: files the Terminal creates are owned by
+    # ${TERMINAL_USER}, while File Manager / git / backups now run as the
+    # tree's own user (www-data / nodeapps), never as root. Default ACLs
+    # for those owners keep everything made in the Terminal editable there.
+    setfacl -P -R -m "u:www-data:rwX" -d -m "u:www-data:rwX" "$TERMINAL_WWW_BASE" \
+        || log_warn "Gagal menerapkan ACL www-data ke ${TERMINAL_WWW_BASE}"
+    setfacl -P -R -m "u:nodeapps:rwX" -d -m "u:nodeapps:rwX" "$TERMINAL_NODEAPPS_BASE" \
+        || log_warn "Gagal menerapkan ACL nodeapps ke ${TERMINAL_NODEAPPS_BASE}"
 
     # Execute-only (traverse, no read/write) on the PARENT of the node apps
     # tree - an ACL on a subdirectory is useless if the parent itself

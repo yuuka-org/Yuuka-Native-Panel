@@ -48,7 +48,10 @@ $canControl = Rbac::can($user['role'], 'nodejs.control');
 // diimpor ke database di sini, supaya tampil dan tidak hilang saat file
 // digenerate ulang (hanya mencatat - tidak me-redeploy apa pun).
 $adoptedNow = [];
-if ($canControl) {
+// GET yang menulis ke database: hanya untuk navigasi dari panel sendiri
+// (atau buka langsung lewat address bar), bukan link/iframe dari situs lain.
+$fetchSite = $_SERVER['HTTP_SEC_FETCH_SITE'] ?? 'none';
+if ($canControl && in_array($fetchSite, ['same-origin', 'none'], true)) {
     try {
         $adoptedNow = NodeWorkerService::adoptManualWorkers($app, $user['id']);
     } catch (Throwable $e) {

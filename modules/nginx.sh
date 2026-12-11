@@ -183,8 +183,12 @@ module_nginx_fallback_ssl_cert() {
     local dir="/etc/nginx/ssl" snippet="/etc/nginx/snippets/yuuka-fallback-ssl.conf"
     command_exists openssl || return 1
     mkdir -p "$dir" /etc/nginx/snippets
-    if [[ ! -s "${dir}/default.crt" || ! -s "${dir}/default.key" ]]; then
-        openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=yuuka-default" \
+    # CN generik (localhost): CN lama "yuuka-default" membuat server mudah
+    # dikenali sebagai Yuuka Panel lewat scan TLS - sertifikat lama itu
+    # dibuat ulang sekali.
+    if [[ ! -s "${dir}/default.crt" || ! -s "${dir}/default.key" ]] \
+        || openssl x509 -noout -subject -in "${dir}/default.crt" 2>/dev/null | grep -q 'yuuka-default'; then
+        openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=localhost" \
             -keyout "${dir}/default.key" -out "${dir}/default.crt" >/dev/null 2>&1 || return 1
         chmod 600 "${dir}/default.key"
     fi

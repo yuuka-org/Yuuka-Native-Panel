@@ -162,9 +162,13 @@ op_nginx_reload() {
 # fail `nginx -t` on the include.
 ensure_fallback_ssl() {
     local dir="/etc/nginx/ssl" snippet="${NGINX_SNIPPETS}/yuuka-fallback-ssl.conf"
-    if [[ ! -s "${dir}/default.crt" || ! -s "${dir}/default.key" ]]; then
+    # CN generik (localhost): CN lama "yuuka-default" membuat server mudah
+    # dikenali sebagai Yuuka Panel lewat scan TLS - sertifikat lama itu
+    # dibuat ulang sekali.
+    if [[ ! -s "${dir}/default.crt" || ! -s "${dir}/default.key" ]] \
+        || openssl x509 -noout -subject -in "${dir}/default.crt" 2>/dev/null | grep -q 'yuuka-default'; then
         mkdir -p "$dir"
-        openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=yuuka-default" \
+        openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj "/CN=localhost" \
             -keyout "${dir}/default.key" -out "${dir}/default.crt" >/dev/null 2>&1 || return 0
         chmod 600 "${dir}/default.key"
     fi
@@ -528,14 +532,36 @@ op_nginx_delete() {
 # PM2 / Node.js operations - always executed as the 'nodeapps' user
 # ---------------------------------------------------------------------------
 
-# Runs one command (argv, no shell string) as an unprivileged user. Used
-# for every read/write inside a directory that user (and therefore the
-# code it runs - Node apps, PHP sites) can modify: symlinks planted there
-# then only ever reach what that user could access anyway, never what
-# root can.
+# Runs one command (argv, no shell string) as an unprivileged user, with
+# that user's own HOME. Used for every read/write inside a directory that
+# user (and therefore the code it runs - Node apps, PHP sites) can modify:
+# symlinks or config planted there then only ever reach what that user
+# could access anyway, never what root can.
 run_as_user() {
     local user="$1"; shift
-    (cd / && runuser -u "$user" -- "$@")
+    local home
+    home=$(getent passwd "$user" | cut -d: -f6)
+    (cd / && runuser -u "$user" -- env HOME="${home:-/}" "$@")
+}
+
+# run_fn_as <user> <u_function> [args...] - runs one of the u_* functions
+# below as <user>. Their definitions are shipped with `declare -f`, so the
+# unprivileged shell carries no state from this root process except the
+# arguments (and stdin).
+run_fn_as() {
+    local user="$1" fn="$2"; shift 2
+    local home defs
+    home=$(getent passwd "$user" | cut -d: -f6)
+    # shellcheck disable=SC2046
+    defs=$(declare -f ufail $(compgen -A function u_))
+    (cd / && runuser -u "$user" -- env HOME="${home:-/}" bash -c "set -euo pipefail; umask 027
+${defs}
+\"\$@\"" bash "$fn" "$@")
+}
+
+ufail() {
+    echo "ERROR: $1" >&2
+    exit 1
 }
 
 # Creates a NEW file (fails if the path already exists) from stdin, as
@@ -601,7 +627,8 @@ op_pm2_deploy() {
     local app_dir="${NODEAPPS_BASE}/${app}"
     require_path_within "$app_dir" "$NODEAPPS_BASE" >/dev/null
 
-    mkdir -p "$app_dir"
+    [[ -L "$app_dir" ]] && fail "Folder aplikasi adalah symlink, ditolak"
+    ensure_site_root_dir "$app_dir" nodeapps
     local tmp
     tmp=$(mktemp)
     cat > "$tmp"
@@ -616,7 +643,7 @@ op_pm2_deploy() {
     # detection no matter the app's own module type, so this always loads
     # as CommonJS. Remove any stale pre-.cjs-fix file from an older deploy
     # so it can't linger and confuse a manual `pm2 start`.
-    rm -f "${app_dir}/ecosystem.config.js"
+    run_as_user nodeapps rm -f -- "${app_dir}/ecosystem.config.js"
     # An existing file that no longer even loads (hand edit with a syntax
     # error) is kept next to it before being replaced, so whatever was
     # written into it by hand is never lost without a trace.
@@ -625,10 +652,12 @@ op_pm2_deploy() {
         && ! as_nodeapps "node -e 'require(process.argv[1])' '${current_eco}'" >/dev/null 2>&1; then
         run_as_user nodeapps cp -p -- "$current_eco" "${current_eco}.invalid-$(date +%Y%m%d%H%M%S)" || true
     fi
-    mv "$tmp" "${app_dir}/ecosystem.config.cjs"
-    chown -R nodeapps:nodeapps "$app_dir"
-    chmod 750 "$app_dir"
-    chmod 640 "${app_dir}/ecosystem.config.cjs"
+    # Written by nodeapps itself (root only holds the validated content
+    # in its own temp file).
+    run_fn_as nodeapps u_write_file "${app_dir}/ecosystem.config.cjs" < "$tmp"
+    rm -f "$tmp"
+    run_as_user nodeapps chmod 640 -- "${app_dir}/ecosystem.config.cjs"
+    run_as_user nodeapps chmod 750 -- "$app_dir"
     fm_reapply_terminal_acl "$app_dir"
 
     # First-ever deploy runs against a directory that's still empty by
@@ -650,15 +679,15 @@ op_pm2_deploy() {
         script_path=$(require_path_within "${app_dir}/${script_rel}" "$app_dir")
         if [[ ! -e "$script_path" && ! -L "$script_path" ]]; then
             local is_esm=0
-            if [[ -f "${app_dir}/package.json" ]] && grep -q '"type"[[:space:]]*:[[:space:]]*"module"' "${app_dir}/package.json" 2>/dev/null; then
+            if run_as_user nodeapps grep -qs '"type"[[:space:]]*:[[:space:]]*"module"' -- "${app_dir}/package.json"; then
                 is_esm=1
             fi
             # Serves the same default landing page websites get (see
             # default_index_html), embedded as base64 so no extra file is
             # needed next to the script.
             local page_b64 import_line
-            page_b64=$(default_index_html "Entry Script" "$script_rel" \
-                "Replace ${script_rel} with your application code, then redeploy the app from the panel." | base64 -w0)
+            page_b64=$(default_index_html "Runtime" "Node.js" \
+                "Replace the placeholder entry script with your application code, then redeploy the app from the panel." | base64 -w0)
             if [[ "$is_esm" == "1" ]]; then
                 import_line="import http from 'node:http';"
             else
@@ -680,7 +709,6 @@ http.createServer((req, res) => {
 }).listen(port, () => console.log(`[template] listening on port ${port}`));
 TEMPLATE_EOF
             } | write_new_file_as nodeapps "$script_path" 640 || true
-            chown -R nodeapps:nodeapps "$app_dir"
         fi
     fi
 
@@ -921,7 +949,7 @@ op_pm2_logs_tail() {
 op_pm2_logs_list() {
     local app="$1"
     require_match "$app" "$RE_APPNAME" "appname"
-    mkdir -p "$PM2_LOG_DIR"
+    [[ -d "$PM2_LOG_DIR" ]] || run_as_user nodeapps mkdir -p "$PM2_LOG_DIR"
     find "$PM2_LOG_DIR" -maxdepth 1 -type f \
         -name "${app}[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].log" \
         -printf '%f\n' 2>/dev/null | sort -r
@@ -994,14 +1022,14 @@ op_ninerouter_install() {
         if [[ -e "$app_dir" && -n "$(ls -A -- "$app_dir" 2>/dev/null)" ]]; then
             fail "Folder ${app_dir} sudah ada dan tidak kosong - pakai nama aplikasi lain"
         fi
-        mkdir -p "$data_dir"
-        printf '{\n  "name": "yuuka-9router",\n  "private": true\n}\n' > "${app_dir}/package.json"
+        ensure_site_root_dir "$app_dir" nodeapps
+        run_as_user nodeapps mkdir -p -- "$data_dir"
+        printf '{\n  "name": "yuuka-9router",\n  "private": true\n}\n' | run_fn_as nodeapps u_write_file "${app_dir}/package.json"
     else
         [[ -f "${pkg_dir}/package.json" ]] || fail "Folder ${app_dir} bukan instalasi 9Router"
-        mkdir -p "$data_dir"
+        run_as_user nodeapps mkdir -p -- "$data_dir"
     fi
-    chown -R nodeapps:nodeapps "$app_dir"
-    chmod 750 "$app_dir"
+    run_as_user nodeapps chmod 750 -- "$app_dir"
     fm_reapply_terminal_acl "$app_dir"
 
     # `|| exit 97` (bukan `|| true` seperti op_pm2_deploy): 9Router butuh
@@ -1022,15 +1050,13 @@ op_ninerouter_install() {
         failed_msg="Paket 9router terpasang tapi app/custom-server.js tidak ditemukan - struktur paket berubah?"
     fi
     if [[ -n "$failed_msg" ]]; then
-        [[ "$mode" == "fresh" ]] && rm -rf -- "$app_dir"
+        [[ "$mode" == "fresh" ]] && remove_site_root_dir "$app_dir" nodeapps
         fail "$failed_msg"
     fi
 
     local sqlite_result
     sqlite_result=$(as_nodeapps "${nvm_use}cd '${app_dir}' && DATA_DIR='${data_dir}' node -e 'process.stdout.write(JSON.stringify(require(\"./node_modules/9router/hooks/sqliteRuntime.js\").ensureSqliteRuntime({silent:true})))'" 2>/dev/null) \
         || sqlite_result="gagal (fallback ke node:sqlite/sql.js)"
-
-    chown -R nodeapps:nodeapps "$app_dir"
 
     # jq is installed by modules/system.sh, but a server provisioned before
     # that (or with it removed) still gets the version via grep - the first
@@ -1098,9 +1124,9 @@ op_hermes_install() {
         if [[ -e "$app_dir" && -n "$(ls -A -- "$app_dir" 2>/dev/null)" ]]; then
             fail "Folder ${app_dir} sudah ada dan tidak kosong - pakai nama aplikasi lain"
         fi
-        mkdir -p "${app_dir}/data"
-        chown -R nodeapps:nodeapps "$app_dir"
-        chmod 750 "$app_dir"
+        ensure_site_root_dir "$app_dir" nodeapps
+        run_as_user nodeapps mkdir -p -- "${app_dir}/data"
+        run_as_user nodeapps chmod 750 -- "$app_dir"
         fm_reapply_terminal_acl "$app_dir"
     else
         [[ -f "$launcher" ]] || fail "Folder ${app_dir} bukan instalasi Hermes dari panel"
@@ -1775,10 +1801,13 @@ op_mysqldump_db() {
     local db="$1" outfile="$2"
     require_match "$db" "$RE_DBNAME" "dbname"
     require_path_within "$outfile" "$BACKUP_BASE" >/dev/null
-    mkdir -p "$(dirname "$outfile")"
-    mysqldump --single-transaction --routines --triggers -u root "$db" > "$outfile"
-    chown panel:panel "$outfile"
-    chmod 640 "$outfile"
+    # mysqldump butuh root (unix_socket), tapi file hasilnya ditulis oleh user
+    # panel: BACKUP_BASE milik panel, jadi symlink yang ditanam di sana tidak
+    # bisa membuat root menimpa file sistem.
+    run_as_user panel mkdir -p "$(dirname "$outfile")"
+    mysqldump --single-transaction --routines --triggers -u root "$db" \
+        | run_as_user panel sh -c 'umask 027; t=$(mktemp "$1.tmp.XXXXXX") && cat > "$t" && chmod 640 "$t" && mv -f -T "$t" "$1"' sh "$outfile" \
+        || fail "mysqldump ${db} gagal"
     echo "OK: backup ${db} -> ${outfile}"
 }
 
@@ -1787,7 +1816,8 @@ op_mysql_restore_db() {
     require_match "$db" "$RE_DBNAME" "dbname"
     require_path_within "$infile" "$BACKUP_BASE" >/dev/null
     [[ -f "$infile" ]] || fail "File backup tidak ditemukan: $infile"
-    mysql -u root "$db" < "$infile"
+    # Dibaca sebagai user panel agar symlink ke file root tidak bisa dibaca.
+    run_as_user panel cat -- "$infile" | mysql -u root "$db"
     echo "OK: restore ${db} <- ${infile}"
 }
 
@@ -2115,19 +2145,6 @@ website_write_default_index() {
     website_default_index_html | write_new_file_as www-data "${public_dir}/index.html" 644 2>/dev/null
 }
 
-# Removes <dir>/index.html only when it is still byte-for-byte the
-# untouched default page - so real content (e.g. an app installer's
-# index.php) doesn't end up with the placeholder lying next to it. Any
-# edit by the operator, however small, keeps the file.
-remove_untouched_default_index() {
-    local f="${1}/index.html"
-    [[ -f "$f" && ! -L "$f" ]] || return 0
-    if cmp -s "$f" <(website_default_index_html); then
-        rm -f -- "$f"
-    fi
-    return 0
-}
-
 # Root-only maintenance op (called by 'yp repair panel', NOT whitelisted in
 # Executor.php): gives every existing website whose public/ is still
 # completely empty the default page instead of nginx's bare 403.
@@ -2148,11 +2165,42 @@ op_fs_mkdir_website() {
     require_match "$domain" "$RE_DOMAIN" "domain"
     local dir="${WWW_BASE}/${domain}"
     require_path_within "$dir" "$WWW_BASE" >/dev/null
-    mkdir -p "${dir}/public"
-    chown -R www-data:www-data "$dir"
-    chmod 750 "$dir"
+    ensure_site_root_dir "$dir" www-data
+    run_as_user www-data mkdir -p -- "${dir}/public"
     website_write_default_index "${dir}/public" || true
     echo "$dir"
+}
+
+# Creates <dir> (a direct child of WWW_BASE / NODEAPPS_BASE) for <user>.
+# NODEAPPS_BASE belongs to nodeapps, so that user creates it itself; only
+# WWW_BASE (root-owned) needs root - and only for this one empty folder,
+# which is handed to www-data before anything is written into it.
+ensure_site_root_dir() {
+    local dir="$1" user="$2"
+    if [[ -L "$dir" ]]; then
+        fail "Path adalah symlink, ditolak: $dir"
+    fi
+    if [[ ! -e "$dir" ]]; then
+        if ! run_as_user "$user" mkdir -m 750 -- "$dir" 2>/dev/null; then
+            mkdir -m 750 -- "$dir"
+            chown "${user}:${user}" -- "$dir"
+        fi
+    fi
+    [[ -d "$dir" ]] || fail "Bukan folder: $dir"
+}
+
+# Empties <dir> as <user>, then removes the (now empty) folder itself.
+remove_site_root_dir() {
+    local dir="$1" user="$2"
+    [[ -L "$dir" ]] && fail "Path adalah symlink, ditolak: $dir"
+    [[ -d "$dir" ]] || return 0
+    run_as_user "$user" find "$dir" -mindepth 1 -delete 2>/dev/null || true
+    if ! run_as_user "$user" rmdir -- "$dir" 2>/dev/null; then
+        # Parent is root-owned (WWW_BASE): removing the EMPTY folder entry
+        # is the only thing root does here; rmdir refuses anything else.
+        rmdir -- "$dir" 2>/dev/null \
+            || fail "Sebagian isi ${dir} bukan milik ${user} sehingga tidak bisa dihapus otomatis - hapus manual: sudo rm -r ${dir}"
+    fi
 }
 
 # Clones a git repo directly into the website's root dir (NOT its own
@@ -2171,9 +2219,9 @@ op_git_clone_website() {
         require_match "$domain" "$RE_DOMAIN" "domain"
     fi
     require_match "$repo_url" "$RE_GIT_URL" "repo url"
-    local dir="${GIT_BASE:-$WWW_BASE}/${domain}"
-    require_path_within "$dir" "${GIT_BASE:-$WWW_BASE}" >/dev/null
-    [[ -e "$dir" ]] && fail "Direktori sudah ada: $dir"
+    git_resolve_site_dir "$domain"
+    local dir="$GIT_SITE_DIR" user="$GIT_USER"
+    [[ -e "$dir" || -L "$dir" ]] && fail "Direktori sudah ada: $dir"
 
     local branch_args=()
     if [[ -n "$branch" ]]; then
@@ -2181,19 +2229,18 @@ op_git_clone_website() {
         branch_args=(--branch "$branch")
     fi
 
-    if ! git clone --depth 1 "${branch_args[@]}" -- "$repo_url" "$dir" >/tmp/git-clone-out.$$ 2>&1; then
-        local out
-        out=$(cat "/tmp/git-clone-out.$$" 2>/dev/null)
-        rm -f "/tmp/git-clone-out.$$"
-        rm -rf -- "$dir"
+    ensure_site_root_dir "$dir" "$user"
+    local out
+    if ! out=$(run_as_user "$user" git clone --depth 1 "${branch_args[@]}" -- "$repo_url" "$dir" 2>&1); then
+        remove_site_root_dir "$dir" "$user" || true
         fail "Gagal clone repository: ${out}"
     fi
-    rm -f "/tmp/git-clone-out.$$"
+    run_as_user "$user" chmod 750 -- "$dir"
 
-    [[ -n "${GIT_BASE:-}" ]] || mkdir -p "${dir}/public"
-    chown -R "${GIT_OWNER:-www-data:www-data}" "$dir"
-    chmod 750 "$dir"
-    [[ -n "${GIT_BASE:-}" ]] || website_write_default_index "${dir}/public" || true
+    if [[ -z "${GIT_BASE:-}" ]]; then
+        run_as_user "$user" mkdir -p -- "${dir}/public"
+        website_write_default_index "${dir}/public" || true
+    fi
     fm_reapply_terminal_acl "$dir"
     echo "$dir"
 }
@@ -2205,21 +2252,17 @@ op_git_clone_website() {
 op_git_pull_website() {
     local name="$1"
     git_resolve_site_dir "$name"
-    local dir="$GIT_SITE_DIR"
+    local dir="$GIT_SITE_DIR" user="$GIT_USER"
     [[ -d "${dir}/.git" ]] || fail "Website ini bukan deployment git (tidak ada .git)"
 
-    # safe.directory: repo yang di-clone manual lewat terminal biasanya
-    # dimiliki user lain, sehingga git (jalan sebagai root) akan menolak
-    # dengan "dubious ownership" tanpa ini.
-    if ! git -c safe.directory="$dir" -C "$dir" pull --ff-only >/tmp/git-pull-out.$$ 2>&1; then
-        local out
-        out=$(cat "/tmp/git-pull-out.$$" 2>/dev/null)
-        rm -f "/tmp/git-pull-out.$$"
+    # As the site's own user, never root: .git/config and .git/hooks are
+    # writable by the site's code, and git runs hooks (post-merge, ...) and
+    # config-defined commands (core.fsmonitor, ...) on pull. safe.directory
+    # covers repos created from the Terminal (owned by panelterm).
+    local out
+    if ! out=$(run_as_user "$user" git -c safe.directory="$dir" -C "$dir" pull --ff-only 2>&1); then
         fail "Gagal git pull (kemungkinan ada perubahan lokal yang konflik, atau branch sudah divergen): ${out}"
     fi
-    rm -f "/tmp/git-pull-out.$$"
-
-    chown -R "${GIT_OWNER:-www-data:www-data}" "$dir"
     fm_reapply_terminal_acl "$dir"
     echo "OK: pulled $name"
 }
@@ -2233,6 +2276,8 @@ git_resolve_site_dir() {
     require_match "$name" '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$' "site dir"
     GIT_SITE_DIR="${GIT_BASE:-$WWW_BASE}/${name}"
     require_path_within "$GIT_SITE_DIR" "${GIT_BASE:-$WWW_BASE}" >/dev/null
+    GIT_USER="${GIT_OWNER:-www-data:www-data}"
+    GIT_USER="${GIT_USER%%:*}"
 }
 
 # NUL-terminated key\tvalue records (same reasoning as op_files_list -
@@ -2246,13 +2291,12 @@ op_git_status_website() {
         return 0
     fi
 
-    local g=(git -c safe.directory="$dir" -C "$dir")
+    local g=(run_as_user "$GIT_USER" git -c safe.directory="$dir" -C "$dir")
     local branch commit message date remote
     branch=$("${g[@]}" rev-parse --abbrev-ref HEAD 2>/dev/null) || branch="unknown"
     commit=$("${g[@]}" rev-parse --short HEAD 2>/dev/null) || commit="unknown"
     message=$("${g[@]}" log -1 --format=%s 2>/dev/null) || message=""
     date=$("${g[@]}" log -1 --format=%cd --date=relative 2>/dev/null) || date=""
-    # Strip any embedded user:token@ credentials before showing the URL.
     remote=$("${g[@]}" remote get-url origin 2>/dev/null | sed -E 's#(https?://)[^/@]*@#\1#') || remote=""
 
     printf 'is_git\tyes\0branch\t%s\0commit\t%s\0message\t%s\0date\t%s\0remote\t%s\0' "$branch" "$commit" "$message" "$date" "$remote"
@@ -2275,19 +2319,19 @@ op_project_clone() {
     local src_kind="$1" src_name="$2" dest_kind="$3" dest_name="$4" with_git="${5:-}"
     shift $(( $# < 5 ? $# : 5 ))
     local paths=("$@")
-    local src_dir dest_dir dest_owner
+    local src_dir dest_dir src_user dest_user
     case "$src_kind" in
-        website) require_match "$src_name" '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$' "src"; src_dir="${WWW_BASE}/${src_name}"; require_path_within "$src_dir" "$WWW_BASE" >/dev/null ;;
-        nodeapp) require_match "$src_name" "$RE_APPNAME" "src"; src_dir="${NODEAPPS_BASE}/${src_name}"; require_path_within "$src_dir" "$NODEAPPS_BASE" >/dev/null ;;
+        website) require_match "$src_name" '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$' "src"; src_dir="${WWW_BASE}/${src_name}"; require_path_within "$src_dir" "$WWW_BASE" >/dev/null; src_user=www-data ;;
+        nodeapp) require_match "$src_name" "$RE_APPNAME" "src"; src_dir="${NODEAPPS_BASE}/${src_name}"; require_path_within "$src_dir" "$NODEAPPS_BASE" >/dev/null; src_user=nodeapps ;;
         *) fail "Jenis sumber tidak dikenal" ;;
     esac
     case "$dest_kind" in
-        website) require_match "$dest_name" '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$' "dest"; dest_dir="${WWW_BASE}/${dest_name}"; require_path_within "$dest_dir" "$WWW_BASE" >/dev/null; dest_owner="www-data:www-data" ;;
-        nodeapp) require_match "$dest_name" "$RE_APPNAME" "dest"; dest_dir="${NODEAPPS_BASE}/${dest_name}"; require_path_within "$dest_dir" "$NODEAPPS_BASE" >/dev/null; dest_owner="nodeapps:nodeapps" ;;
+        website) require_match "$dest_name" '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$' "dest"; dest_dir="${WWW_BASE}/${dest_name}"; require_path_within "$dest_dir" "$WWW_BASE" >/dev/null; dest_user=www-data ;;
+        nodeapp) require_match "$dest_name" "$RE_APPNAME" "dest"; dest_dir="${NODEAPPS_BASE}/${dest_name}"; require_path_within "$dest_dir" "$NODEAPPS_BASE" >/dev/null; dest_user=nodeapps ;;
         *) fail "Jenis tujuan tidak dikenal" ;;
     esac
-    [[ -d "$src_dir" ]] || fail "Folder sumber tidak ditemukan: $src_dir"
-    [[ -d "$dest_dir" ]] || fail "Folder tujuan tidak ditemukan: $dest_dir"
+    [[ -d "$src_dir" && ! -L "$src_dir" ]] || fail "Folder sumber tidak ditemukan: $src_dir"
+    [[ -d "$dest_dir" && ! -L "$dest_dir" ]] || fail "Folder tujuan tidak ditemukan: $dest_dir"
     [[ "$(realpath -m -- "$src_dir")" != "$(realpath -m -- "$dest_dir")" ]] || fail "Sumber dan tujuan tidak boleh sama"
 
     local excludes=(--exclude=node_modules --exclude=./.env --exclude=./ecosystem.config.cjs --exclude=./.trash)
@@ -2304,9 +2348,10 @@ op_project_clone() {
             members+=("./${p}")
         done
     fi
-    tar -C "$src_dir" "${excludes[@]}" -cf - -- "${members[@]}" | tar -C "$dest_dir" -xf - --no-same-owner
+    # Each side as its own owner (source reads, destination writes).
+    run_as_user "$src_user" tar -C "$src_dir" "${excludes[@]}" -cf - -- "${members[@]}" \
+        | run_as_user "$dest_user" tar -C "$dest_dir" -xf - --no-same-owner
 
-    chown -R "$dest_owner" "$dest_dir"
     fm_reapply_terminal_acl "$dest_dir"
     echo "OK: clone ${src_kind}/${src_name} -> ${dest_kind}/${dest_name}"
 }
@@ -2317,7 +2362,7 @@ op_fs_remove_website() {
     local dir="${WWW_BASE}/${domain}"
     require_path_within "$dir" "$WWW_BASE" >/dev/null
     [[ "$dir" == "$WWW_BASE" ]] && fail "Refusing to remove base directory"
-    rm -rf -- "$dir"
+    remove_site_root_dir "$dir" www-data
     echo "OK: removed $dir"
 }
 
@@ -2327,7 +2372,7 @@ op_fs_remove_nodeapp() {
     local dir="${NODEAPPS_BASE}/${app}"
     require_path_within "$dir" "$NODEAPPS_BASE" >/dev/null
     [[ "$dir" == "$NODEAPPS_BASE" ]] && fail "Refusing to remove base directory"
-    rm -rf -- "$dir"
+    remove_site_root_dir "$dir" nodeapps
     echo "OK: removed $dir"
 }
 
@@ -2391,6 +2436,35 @@ fm_owner_for_scope() {
     esac
 }
 
+# Unix user that owns (and therefore operates on) a scope's files.
+fm_user_for_scope() {
+    case "$1" in
+        website|www)      printf 'www-data' ;;
+        nodeapp|nodeapps) printf 'nodeapps' ;;
+        *) fail "Scope tidak dikenal: $1" ;;
+    esac
+}
+
+# Owner user of a path under WWW_BASE / NODEAPPS_BASE.
+tree_user_for_path() {
+    case "$1" in
+        "$WWW_BASE"|"$WWW_BASE"/*)           printf 'www-data' ;;
+        "$NODEAPPS_BASE"|"$NODEAPPS_BASE"/*) printf 'nodeapps' ;;
+        *) fail "Path di luar folder website/aplikasi: $1" ;;
+    esac
+}
+
+# The top level of the "Jelajahi semua" scopes is /var/www itself, which
+# belongs to root: creating, renaming, moving or deleting entries there
+# would need root, which this script no longer uses for website/app
+# content at all.
+fm_refuse_top_level() {
+    local scope="$1" relpath="$2" what="$3"
+    if fm_is_root_scope "$scope" && [[ "$relpath" != */* ]] && [[ "$(fm_resolve_base "$scope" "")" == "$WWW_BASE" ]]; then
+        fail "Tidak bisa ${what} langsung di ${WWW_BASE} (folder milik root) - buka website-nya, atau kelola lewat menu Website"
+    fi
+}
+
 # Terminal di Panel (modules/terminal.sh) grants 'panelterm' a real POSIX
 # ACL on WWW_BASE/NODEAPPS_BASE so its sandboxed shell can read/write
 # website/app files without being www-data/nodeapps itself. Default ACLs
@@ -2407,11 +2481,174 @@ fm_owner_for_scope() {
 fm_reapply_terminal_acl() {
     local path="$1"
     id panelterm &>/dev/null || return 0
+    run_fn_as "$(tree_user_for_path "$path")" u_terminal_acl "$path" || true
+}
+
+# ---------------------------------------------------------------------------
+# User-side File Manager helpers - only ever run through run_fn_as as
+# www-data / nodeapps, never as root.
+# ---------------------------------------------------------------------------
+
+# Re-asserts panelterm's ACL (see fm_reapply_terminal_acl). -P: never
+# follow a symlink, even as the unprivileged owner.
+u_terminal_acl() {
+    local path="$1"
+    [[ -L "$path" ]] && return 0
     if [[ -d "$path" ]]; then
-        setfacl -R -m "u:panelterm:rwX" -d -m "u:panelterm:rwX" -- "$path" 2>/dev/null || true
-    else
+        setfacl -P -R -m "u:panelterm:rwX" -d -m "u:panelterm:rwX" -- "$path" 2>/dev/null || true
+    elif [[ -e "$path" ]]; then
         setfacl -m "u:panelterm:rwX" -- "$path" 2>/dev/null || true
     fi
+}
+
+# stdin -> <target>, atomically (temp file in the same folder, then
+# rename). An existing file keeps its mode; a new one gets 640.
+u_write_file() {
+    local target="$1" dir tmp
+    dir=$(dirname -- "$target")
+    mkdir -p -- "$dir"
+    [[ -d "$target" && ! -L "$target" ]] && ufail "Tujuan adalah folder"
+    tmp=$(mktemp -p "$dir" .fm-write.XXXXXX)
+    if ! cat > "$tmp"; then rm -f -- "$tmp"; ufail "Gagal menulis file"; fi
+    if [[ -f "$target" && ! -L "$target" ]]; then
+        chmod --reference="$target" -- "$tmp" 2>/dev/null || chmod 640 -- "$tmp"
+    else
+        chmod 640 -- "$tmp"
+    fi
+    mv -fT -- "$tmp" "$target"
+}
+
+u_trash_item() {
+    local trash_dir="$1" target="$2" trash_name="$3" relpath="$4"
+    if [[ ! -d "$trash_dir" ]]; then
+        mkdir -- "$trash_dir" 2>/dev/null \
+            || ufail "Folder Recycle Bin ${trash_dir} belum ada dan tidak bisa dibuat - jalankan 'sudo yp repair panel'"
+        chmod 750 -- "$trash_dir"
+    fi
+    mv -T -- "$target" "${trash_dir}/${trash_name}"
+    printf '%s' "$relpath" > "${trash_dir}/${trash_name}.origpath"
+}
+
+u_zip_slip_check() {
+    local dir="$1" entry resolved
+    while IFS= read -r -d '' entry; do
+        resolved=$(realpath -m -- "$entry")
+        case "$resolved" in
+            "$dir"/*) ;;
+            *) ufail "ZIP ditolak: berisi entry yang mencoba keluar dari direktori tujuan" ;;
+        esac
+    done < <(find "$dir" -mindepth 1 -print0)
+}
+
+# <dir>/index.html is removed only when it is still byte-for-byte the
+# untouched default page (sha256 computed by the caller).
+u_remove_untouched_default_index() {
+    local f="${1}/index.html" sha="$2"
+    [[ -n "$sha" && -f "$f" && ! -L "$f" ]] || return 0
+    if [[ "$(sha256sum < "$f" | cut -d' ' -f1)" == "$sha" ]]; then
+        rm -f -- "$f"
+    fi
+    return 0
+}
+
+# stdin (.zip) -> extracted into <target_dir>.
+u_extract_zip_stdin() {
+    local target_dir="$1" default_sha="$2"
+    mkdir -p -- "$target_dir"
+    # Global, bukan local: trap EXIT jalan setelah fungsi selesai.
+    U_TMP_ZIP=$(mktemp --suffix=.zip)
+    U_TMP_EXTRACT=$(mktemp -d)
+    trap 'rm -rf -- "${U_TMP_ZIP:-}" "${U_TMP_EXTRACT:-}"' EXIT
+    cat > "$U_TMP_ZIP"
+    [[ -s "$U_TMP_ZIP" ]] || ufail "File ZIP kosong"
+    unzip -q -o "$U_TMP_ZIP" -d "$U_TMP_EXTRACT" || ufail "Gagal mengekstrak ZIP (format tidak valid atau rusak)"
+    u_zip_slip_check "$U_TMP_EXTRACT"
+    u_remove_untouched_default_index "$target_dir" "$default_sha"
+    shopt -s dotglob nullglob
+    local items=("$U_TMP_EXTRACT"/*)
+    shopt -u dotglob nullglob
+    (( ${#items[@]} == 0 )) || cp -a -- "${items[@]}" "$target_dir"/
+}
+
+# On-disk .zip -> new folder <dest_dir> (extracted next to it first, then
+# renamed into place).
+u_extract_zip_file() {
+    local zip="$1" dest_dir="$2"
+    U_TMP_EXTRACT=$(mktemp -d -p "$(dirname -- "$dest_dir")" .fm-extract.XXXXXX)
+    trap 'rm -rf -- "${U_TMP_EXTRACT:-}"' EXIT
+    unzip -q -o "$zip" -d "$U_TMP_EXTRACT" || ufail "Gagal mengekstrak ZIP (format tidak valid atau rusak)"
+    u_zip_slip_check "$U_TMP_EXTRACT"
+    chmod 750 -- "$U_TMP_EXTRACT"
+    mv -T -- "$U_TMP_EXTRACT" "$dest_dir"
+    U_TMP_EXTRACT=""
+}
+
+# -y stores symlinks as links instead of following them into whatever
+# they point at.
+u_compress() {
+    local dir="$1" dest_name="$2"; shift 2
+    cd -- "$dir"
+    zip -r -q -y "./${dest_name}" -- "$@"
+}
+
+u_copy_or_move() {
+    local mode="$1" src="$2" dest="$3"
+    mkdir -p -- "$(dirname -- "$dest")"
+    if [[ "$mode" == "copy" ]]; then
+        cp -a -T -- "$src" "$dest"
+    else
+        mv -T -- "$src" "$dest"
+    fi
+}
+
+# Cross-owner copy (website <-> Node.js app): the source side archives as
+# its owner, the destination side extracts as ITS owner.
+u_tar_out() {
+    local src="$1"
+    tar -C "$(dirname -- "$src")" -cf - -- "$(basename -- "$src")"
+}
+
+u_tar_in() {
+    local dest="$1" member="$2" parent
+    parent=$(dirname -- "$dest")
+    mkdir -p -- "$parent"
+    # Global (bukan local): trap EXIT jalan setelah fungsi selesai, saat
+    # variabel local sudah hilang.
+    U_TAR_TMP=$(mktemp -d -p "$parent" .fm-copy.XXXXXX)
+    trap 'rm -rf -- "${U_TAR_TMP:-}"' EXIT
+    tar -C "$U_TAR_TMP" -xf - --no-same-owner
+    [[ -e "${U_TAR_TMP}/${member}" || -L "${U_TAR_TMP}/${member}" ]] || ufail "Salinan tidak lengkap"
+    mv -T -- "${U_TAR_TMP}/${member}" "$dest"
+}
+
+u_trash_list() {
+    local trash_dir="$1" entry entry_base origpath mtime size type
+    [[ -d "$trash_dir" ]] || return 0
+    shopt -s nullglob
+    for entry in "$trash_dir"/*; do
+        case "$entry" in *.origpath) continue ;; esac
+        entry_base=$(basename -- "$entry")
+        origpath=""
+        [[ -f "${entry}.origpath" && ! -L "${entry}.origpath" ]] && origpath=$(cat -- "${entry}.origpath" 2>/dev/null)
+        mtime=$(stat -c '%Y' -- "$entry" 2>/dev/null || echo 0)
+        size=$(stat -c '%s' -- "$entry" 2>/dev/null || echo 0)
+        type="f"
+        [[ -d "$entry" ]] && type="d"
+        printf '%s\t%s\t%s\t%s\t%s\0' "$type" "$size" "$mtime" "$entry_base" "$origpath"
+    done
+}
+
+u_trash_restore() {
+    local target="$1" dest="$2" sidecar="$3"
+    mkdir -p -- "$(dirname -- "$dest")"
+    mv -T -- "$target" "$dest"
+    rm -f -- "$sidecar"
+}
+
+u_trash_empty() {
+    local trash_dir="$1"
+    [[ -d "$trash_dir" ]] || return 0
+    find "$trash_dir" -mindepth 1 -delete
 }
 
 # "www"/"nodeapps" are root-browse scopes (Explorer-style: no specific
@@ -2480,52 +2717,35 @@ op_files_list() {
     target=$(fm_resolve_target "$scope" "$name" "$relpath")
     [[ -d "$target" ]] || fail "Direktori tidak ditemukan: $relpath"
     # NUL-terminated (\0), NOT newline - a filename legally containing a
-    # literal \n byte (Linux allows any byte except NUL and /) could
-    # otherwise make ONE find record look like TWO rows once explode()'d
-    # on "\n" in PHP, one of them fully attacker-controlled (fake type/
-    # size/name) - already reachable today via "Upload & Extract ZIP"
-    # (zip entry names can contain \n). NUL is the one byte that truly
-    # cannot appear in a filename, closing this rather than narrowing it.
-    # .trash is Recycle Bin storage (see op_files_delete) - never shown
-    # in normal listings regardless of caller.
-    find "$target" -mindepth 1 -maxdepth 1 -not -name '.trash' -printf '%y\t%s\t%T@\t%m\t%f\0' 2>/dev/null
+    # literal \n byte could otherwise make ONE find record look like TWO
+    # rows once explode()'d in PHP. .trash is Recycle Bin storage (see
+    # op_files_delete) - never shown in normal listings.
+    run_as_user "$(fm_user_for_scope "$scope")" \
+        find "$target" -mindepth 1 -maxdepth 1 -not -name '.trash' -printf '%y\t%s\t%T@\t%m\t%f\0' 2>/dev/null
 }
 
 op_files_read() {
     local scope="$1" name="$2" relpath="$3"
     [[ -n "$relpath" ]] || fail "Path file wajib diisi"
-    local target
+    local target user
     target=$(fm_resolve_target "$scope" "$name" "$relpath")
+    user=$(fm_user_for_scope "$scope")
     [[ -f "$target" ]] || fail "File tidak ditemukan: $relpath"
     local size
-    size=$(stat -c%s "$target" 2>/dev/null || echo 0)
+    size=$(run_as_user "$user" stat -c%s -- "$target" 2>/dev/null || echo 0)
     [[ "$size" -le "$FM_MAX_READ_BYTES" ]] || fail "File terlalu besar untuk dibuka lewat File Manager (${size} bytes)"
-    cat -- "$target"
+    run_as_user "$user" cat -- "$target"
 }
 
 op_files_write() {
     local scope="$1" name="$2" relpath="$3"
     [[ -n "$relpath" ]] || fail "Path file wajib diisi"
-    local target
+    local target base
     target=$(fm_resolve_target "$scope" "$name" "$relpath")
-    local base
     base=$(fm_resolve_base "$scope" "$name")
     [[ "$target" == "$base" ]] && fail "Path file tidak valid"
-
-    local tmp parent_dir owner
-    tmp=$(mktemp)
-    cat > "$tmp"
-
-    parent_dir="$(dirname "$target")"
-    owner=$(fm_owner_for_scope "$scope")
-    if [[ ! -d "$parent_dir" ]]; then
-        mkdir -p "$parent_dir"
-        chown -R "$owner" "$parent_dir"
-        fm_reapply_terminal_acl "$parent_dir"
-    fi
-    mv "$tmp" "$target"
-    chown "$owner" "$target"
-    chmod 640 "$target"
+    fm_refuse_top_level "$scope" "$relpath" "membuat file"
+    run_fn_as "$(fm_user_for_scope "$scope")" u_write_file "$target"
     fm_reapply_terminal_acl "$target"
     echo "OK: written $relpath"
 }
@@ -2535,10 +2755,8 @@ op_files_mkdir() {
     [[ -n "$relpath" ]] || fail "Nama folder wajib diisi"
     local target
     target=$(fm_resolve_target "$scope" "$name" "$relpath")
-    mkdir -p "$target"
-    local owner
-    owner=$(fm_owner_for_scope "$scope")
-    chown -R "$owner" "$target"
+    fm_refuse_top_level "$scope" "$relpath" "membuat folder"
+    run_as_user "$(fm_user_for_scope "$scope")" mkdir -p -- "$target"
     fm_reapply_terminal_acl "$target"
     echo "OK: mkdir $relpath"
 }
@@ -2558,32 +2776,28 @@ op_files_delete() {
     if fm_is_root_scope "$scope" && [[ "$relpath" != */* ]] && [[ "$orphan_confirmed" != "orphan-confirmed" ]]; then
         fail "Tidak bisa menghapus folder website/aplikasi lewat mode 'Jelajahi semua' - gunakan menu Hapus Website/Aplikasi supaya database & konfigurasi ikut dibersihkan"
     fi
-    local target
+    local target base user
     target=$(fm_resolve_target "$scope" "$name" "$relpath")
-    local base
     base=$(fm_resolve_base "$scope" "$name")
+    user=$(fm_user_for_scope "$scope")
     [[ "$target" == "$base" ]] && fail "Refusing to delete scope root"
-    [[ -e "$target" ]] || fail "Target tidak ditemukan: $relpath"
+    [[ -e "$target" || -L "$target" ]] || fail "Target tidak ditemukan: $relpath"
 
     case "$relpath" in
         .trash|.trash/*)
-            rm -rf -- "$target"
+            run_as_user "$user" rm -rf -- "$target"
             echo "OK: permanently deleted $relpath"
             return 0
             ;;
     esac
+    fm_refuse_top_level "$scope" "$relpath" "menghapus folder"
 
-    local owner trash_dir trash_name
-    owner=$(fm_owner_for_scope "$scope")
-    trash_dir="${base}/.trash"
-    mkdir -p "$trash_dir"
-    chown "$owner" "$trash_dir"
-    chmod 750 "$trash_dir"
-
+    local trash_name
     trash_name="$(date +%Y%m%d%H%M%S%N)_$$_$(fm_encode_trash_name "$relpath")"
-    mv -- "$target" "${trash_dir}/${trash_name}"
-    printf '%s' "$relpath" > "${trash_dir}/${trash_name}.origpath"
-    chown "$owner" "${trash_dir}/${trash_name}.origpath"
+    # Mode "Jelajahi semua" (/var/www milik root): .trash dibuat sekali
+    # sebagai folder kosong milik www-data, sisanya tetap sebagai user itu.
+    ensure_site_root_dir "${base}/.trash" "$user"
+    run_fn_as "$user" u_trash_item "${base}/.trash" "$target" "$trash_name" "$relpath"
     echo "OK: moved to trash: $relpath"
 }
 
@@ -2594,10 +2808,10 @@ op_files_rename() {
     if fm_is_root_scope "$scope" && [[ "$relpath" != */* ]] && [[ "$orphan_confirmed" != "orphan-confirmed" ]]; then
         fail "Tidak bisa mengganti nama folder website/aplikasi lewat mode 'Jelajahi semua' - itu akan memutus koneksi ke domain/PM2 yang sudah terdaftar"
     fi
-    local target
+    fm_refuse_top_level "$scope" "$relpath" "mengganti nama folder"
+    local target base
     target=$(fm_resolve_target "$scope" "$name" "$relpath")
-    [[ -e "$target" ]] || fail "Target tidak ditemukan: $relpath"
-    local base
+    [[ -e "$target" || -L "$target" ]] || fail "Target tidak ditemukan: $relpath"
     base=$(fm_resolve_base "$scope" "$name")
     [[ "$target" == "$base" ]] && fail "Refusing to rename scope root"
 
@@ -2605,8 +2819,8 @@ op_files_rename() {
     parent=$(dirname "$target")
     dest="${parent}/${newbasename}"
     require_path_within "$dest" "$base" >/dev/null
-    [[ -e "$dest" ]] && fail "Sudah ada file/folder dengan nama itu"
-    mv -- "$target" "$dest"
+    [[ -e "$dest" || -L "$dest" ]] && fail "Sudah ada file/folder dengan nama itu"
+    run_as_user "$(fm_user_for_scope "$scope")" mv -T -- "$target" "$dest"
     fm_reapply_terminal_acl "$dest"
     echo "OK: renamed to $newbasename"
 }
@@ -2615,60 +2829,16 @@ op_files_extract_zip() {
     local scope="$1" name="$2" relpath="${3:-}"
     require_match "$scope" "$RE_FM_SCOPE" "scope"
     fm_require_safe_relpath "$relpath" "path"
-    local base
+    local base target_dir
     base=$(fm_resolve_base "$scope" "$name")
-    local target_dir="$base"
+    target_dir="$base"
     if [[ -n "$relpath" ]]; then
         target_dir=$(require_path_within "${base}/${relpath}" "$base")
     fi
-    mkdir -p "$target_dir"
-
-    local tmp_zip
-    tmp_zip=$(mktemp --suffix=.zip)
-    cat > "$tmp_zip"
-    if [[ ! -s "$tmp_zip" ]]; then
-        rm -f "$tmp_zip"
-        fail "File ZIP kosong"
-    fi
-
-    local tmp_extract
-    tmp_extract=$(mktemp -d)
-
-    if ! unzip -q -o "$tmp_zip" -d "$tmp_extract"; then
-        rm -f "$tmp_zip"
-        rm -rf "$tmp_extract"
-        fail "Gagal mengekstrak ZIP (format tidak valid atau rusak)"
-    fi
-    rm -f "$tmp_zip"
-
-    # Zip-slip guard: verify every extracted entry's realpath is still
-    # confined under tmp_extract BEFORE copying anything into the real
-    # target directory - protects against crafted archives with symlink
-    # entries or traversal sequences that a given unzip build might not
-    # fully sanitize on its own.
-    local escaped=0 entry resolved
-    while IFS= read -r -d '' entry; do
-        resolved=$(realpath -m -- "$entry")
-        case "$resolved" in
-            "$tmp_extract"/*) ;;
-            *) escaped=1 ;;
-        esac
-    done < <(find "$tmp_extract" -mindepth 1 -print0)
-
-    if [[ "$escaped" -eq 1 ]]; then
-        rm -rf "$tmp_extract"
-        fail "ZIP ditolak: berisi entry yang mencoba keluar dari direktori tujuan"
-    fi
-
-    remove_untouched_default_index "$target_dir"
-    shopt -s dotglob nullglob
-    cp -a "$tmp_extract"/* "$target_dir"/
-    shopt -u dotglob nullglob
-    rm -rf "$tmp_extract"
-
-    local owner
-    owner=$(fm_owner_for_scope "$scope")
-    chown -R "$owner" "$target_dir"
+    [[ "$target_dir" == "$WWW_BASE" ]] && fail "Tidak bisa mengekstrak langsung ke ${WWW_BASE} (folder milik root) - pilih folder website-nya"
+    local default_sha
+    default_sha=$(website_default_index_html | sha256sum | cut -d' ' -f1)
+    run_fn_as "$(fm_user_for_scope "$scope")" u_extract_zip_stdin "$target_dir" "$default_sha"
     fm_reapply_terminal_acl "$target_dir"
     echo "OK: extracted zip to ${relpath:-/}"
 }
@@ -2683,6 +2853,7 @@ op_files_extract() {
     local scope="$1" name="$2" relpath="$3"
     require_match "$scope" "$RE_FM_SCOPE" "scope"
     [[ -n "$relpath" ]] || fail "Path file ZIP wajib diisi"
+    fm_refuse_top_level "$scope" "$relpath" "mengekstrak"
     local target
     target=$(fm_resolve_target "$scope" "$name" "$relpath")
     [[ -f "$target" ]] || fail "File ZIP tidak ditemukan: $relpath"
@@ -2693,34 +2864,9 @@ op_files_extract() {
     base_no_ext="${base_no_ext%.*}"
     [[ -n "$base_no_ext" ]] || fail "Nama file ZIP tidak valid"
     dest_dir="${parent}/${base_no_ext}"
-    [[ -e "$dest_dir" ]] && fail "Sudah ada file/folder bernama '${base_no_ext}' di tujuan - ganti nama salah satunya dulu"
+    [[ -e "$dest_dir" || -L "$dest_dir" ]] && fail "Sudah ada file/folder bernama '${base_no_ext}' di tujuan - ganti nama salah satunya dulu"
 
-    local tmp_extract
-    tmp_extract=$(mktemp -d)
-    if ! unzip -q -o "$target" -d "$tmp_extract"; then
-        rm -rf "$tmp_extract"
-        fail "Gagal mengekstrak ZIP (format tidak valid atau rusak)"
-    fi
-
-    local escaped=0 entry resolved
-    while IFS= read -r -d '' entry; do
-        resolved=$(realpath -m -- "$entry")
-        case "$resolved" in
-            "$tmp_extract"/*) ;;
-            *) escaped=1 ;;
-        esac
-    done < <(find "$tmp_extract" -mindepth 1 -print0)
-
-    if [[ "$escaped" -eq 1 ]]; then
-        rm -rf "$tmp_extract"
-        fail "ZIP ditolak: berisi entry yang mencoba keluar dari direktori tujuan"
-    fi
-
-    mv -- "$tmp_extract" "$dest_dir"
-
-    local owner
-    owner=$(fm_owner_for_scope "$scope")
-    chown -R "$owner" "$dest_dir"
+    run_fn_as "$(fm_user_for_scope "$scope")" u_extract_zip_file "$target" "$dest_dir"
     fm_reapply_terminal_acl "$dest_dir"
     echo "OK: extracted $relpath -> ${base_no_ext}/"
 }
@@ -2748,35 +2894,22 @@ op_files_compress() {
     local target_dir
     target_dir=$(fm_resolve_target "$scope" "$name" "$relpath")
     [[ -d "$target_dir" ]] || fail "Direktori tidak ditemukan: $relpath"
+    [[ "$target_dir" == "$WWW_BASE" ]] && fail "Tidak bisa membuat ZIP langsung di ${WWW_BASE} (folder milik root) - buka folder website-nya"
 
     local dest_zip="${target_dir}/${dest_name}"
-    [[ -e "$dest_zip" ]] && fail "Sudah ada file bernama '${dest_name}' di tujuan - ganti nama dulu"
+    [[ -e "$dest_zip" || -L "$dest_zip" ]] && fail "Sudah ada file bernama '${dest_name}' di tujuan - ganti nama dulu"
 
-    local item item_target
+    local item
     for item in "$@"; do
         fm_require_basename "$item" "item"
-        item_target=$(require_path_within "${target_dir}/${item}" "$target_dir")
-        [[ -e "$item_target" ]] || fail "Item tidak ditemukan: $item"
+        require_path_within "${target_dir}/${item}" "$target_dir" >/dev/null
+        [[ -e "${target_dir}/${item}" || -L "${target_dir}/${item}" ]] || fail "Item tidak ditemukan: $item"
     done
 
-    # dest_name is a bare filename (no path prefix, since we `cd` into
-    # target_dir first), so a crafted name starting with '-' (e.g. "-T",
-    # "-@") would otherwise be parsed by `zip` as an option flag instead
-    # of the output filename argument it actually is. Info-ZIP's `--`
-    # marker can't be used to guard against that here - it explicitly
-    # refuses `--` placed before the archive name ("Invalid command
-    # arguments (can't use -- before archive name)"), it's only accepted
-    # AFTER the archive name (which is where it's used below, to guard
-    # the item list instead). A leading `./` sidesteps the problem the
-    # same way `--` would: it can't start with '-' so it's never
-    # ambiguous with an option, and resolves to the same file since we're
-    # already `cd`'d into target_dir.
-    ( cd "$target_dir" && zip -r -q "./${dest_name}" -- "$@" )
+    # "./" prefix: a dest_name starting with '-' can't be read as a zip
+    # option (Info-ZIP refuses `--` before the archive name).
+    run_fn_as "$(fm_user_for_scope "$scope")" u_compress "$target_dir" "$dest_name" "$@"
     [[ -f "$dest_zip" ]] || fail "Gagal membuat ZIP"
-
-    local owner
-    owner=$(fm_owner_for_scope "$scope")
-    chown "$owner" "$dest_zip"
     fm_reapply_terminal_acl "$dest_zip"
     echo "OK: compressed $# item(s) -> $dest_name"
 }
@@ -2840,16 +2973,18 @@ _fm_copy_or_move() {
     [[ -n "$src_relpath" ]] || fail "Path sumber wajib diisi"
     [[ -n "$dest_relpath" ]] || fail "Path tujuan wajib diisi"
 
-    # Salin/pindah antara Website <-> Node.js App DIIZINKAN: hasilnya selalu
-    # di-chown -R ke pemilik scope tujuan (www-data / nodeapps) + ACL
-    # terminal diterapkan ulang di bawah, jadi tidak ada file berpemilik
-    # salah yang tertinggal. Cukup validasi scope-nya dikenal.
-    fm_scope_family "$src_scope" >/dev/null
-    fm_scope_family "$dest_scope" >/dev/null
+    # Website <-> Node.js App is allowed: the destination side always runs
+    # as the destination's own owner (see u_tar_in), so nothing ends up
+    # owned by the wrong user.
+    local src_user dest_user
+    src_user=$(fm_user_for_scope "$src_scope")
+    dest_user=$(fm_user_for_scope "$dest_scope")
 
     if fm_is_root_scope "$src_scope" && [[ "$src_relpath" != */* ]] && [[ "$orphan_confirmed" != "orphan-confirmed" ]]; then
         fail "Tidak bisa memindahkan/menyalin folder website/aplikasi lewat mode 'Jelajahi semua' - gunakan menu Hapus/Kelola Website/Aplikasi"
     fi
+    [[ "$mode" == "move" ]] && fm_refuse_top_level "$src_scope" "$src_relpath" "memindahkan folder"
+    fm_refuse_top_level "$dest_scope" "$dest_relpath" "menempel"
     case "$src_relpath" in
         .trash|.trash/*) fail "Tidak bisa menyalin/memindahkan isi Recycle Bin" ;;
     esac
@@ -2858,11 +2993,10 @@ _fm_copy_or_move() {
     src_target=$(fm_resolve_target "$src_scope" "$src_name" "$src_relpath")
     src_base=$(fm_resolve_base "$src_scope" "$src_name")
     [[ "$src_target" == "$src_base" ]] && fail "Tidak bisa memindahkan/menyalin folder utama"
-    [[ -e "$src_target" ]] || fail "Sumber tidak ditemukan: $src_relpath"
+    [[ -e "$src_target" || -L "$src_target" ]] || fail "Sumber tidak ditemukan: $src_relpath"
 
-    local dest_target dest_base
+    local dest_target
     dest_target=$(fm_resolve_target "$dest_scope" "$dest_name" "$dest_relpath")
-    dest_base=$(fm_resolve_base "$dest_scope" "$dest_name")
     if [[ -e "$dest_target" || -L "$dest_target" ]]; then
         # Cut + paste back into the very same folder: nothing to do.
         if [[ "$mode" == "move" && "$src_target" == "$dest_target" ]]; then
@@ -2881,24 +3015,22 @@ _fm_copy_or_move() {
         dest_target=$(fm_resolve_target "$dest_scope" "$dest_name" "$dest_relpath")
     fi
 
-    # Refuse a self-referential copy/move (dest nested inside src) - `cp
-    # -a` into your own descendant can recurse into corrupted/unbounded
-    # output rather than failing cleanly.
+    # Refuse a self-referential copy/move (dest nested inside src).
     local src_target_slash="${src_target}/"
     case "${dest_target}/" in
         "$src_target_slash"*) fail "Tujuan tidak boleh berada di dalam sumber itu sendiri" ;;
     esac
 
-    mkdir -p "$(dirname "$dest_target")"
-    if [[ "$mode" == "copy" ]]; then
-        cp -a -- "$src_target" "$dest_target"
+    if [[ "$src_user" == "$dest_user" ]]; then
+        run_fn_as "$src_user" u_copy_or_move "$mode" "$src_target" "$dest_target"
     else
-        mv -- "$src_target" "$dest_target"
+        run_fn_as "$src_user" u_tar_out "$src_target" \
+            | run_fn_as "$dest_user" u_tar_in "$dest_target" "$(basename -- "$src_target")"
+        if [[ "$mode" == "move" ]]; then
+            run_as_user "$src_user" rm -rf -- "$src_target"
+        fi
     fi
 
-    local dest_owner
-    dest_owner=$(fm_owner_for_scope "$dest_scope")
-    chown -R "$dest_owner" "$dest_target"
     fm_reapply_terminal_acl "$dest_target"
     echo "FINAL=${dest_relpath}"
     echo "OK: ${mode} $src_relpath -> $dest_relpath"
@@ -2932,7 +3064,8 @@ op_files_chmod() {
     base=$(fm_resolve_base "$scope" "$name")
     [[ "$target" == "$base" ]] && fail "Tidak bisa mengubah izin folder utama"
     [[ -e "$target" ]] || fail "Target tidak ditemukan: $relpath"
-    chmod "$mode" -- "$target"
+    [[ -L "$target" ]] && fail "Tidak bisa mengubah izin symlink"
+    run_as_user "$(fm_user_for_scope "$scope")" chmod "$mode" -- "$target"
     echo "OK: chmod $mode $relpath"
 }
 
@@ -2947,20 +3080,12 @@ op_files_search() {
     local base
     base=$(fm_resolve_base "$scope" "$name")
 
-    # Escapes find's OWN glob metacharacters (*, ?, [, ]) so a search for
-    # e.g. "photo[1]" or "report*" is a literal substring match, not a
-    # find(1) glob pattern - this is about search-result CORRECTNESS, not
-    # a security boundary (Executor::run()'s array-form proc_open already
-    # means $query never reaches a shell no matter what it contains).
+    # Escapes find's own glob metacharacters so the query is a literal
+    # substring match (correctness, not a security boundary).
     local escaped
     escaped=$(printf '%s' "$query" | sed 's/[]*?[]/\\&/g')
 
-    # timeout wraps the actual find process here (server-side) rather
-    # than relying on Executor::run()'s stream_set_timeout() alone, which
-    # only stops PHP from waiting on the pipe - it does not guarantee the
-    # sudo-spawned find itself gets killed. %P (path relative to $base,
-    # not just the basename) since results can be nested anywhere.
-    timeout "$FM_SEARCH_TIMEOUT_SECONDS" find "$base" -mindepth 1 \
+    run_as_user "$(fm_user_for_scope "$scope")" timeout "$FM_SEARCH_TIMEOUT_SECONDS" find "$base" -mindepth 1 \
         -not -path "${base}/.trash" -not -path "${base}/.trash/*" \
         -iname "*${escaped}*" \
         -printf '%y\t%s\t%T@\t%P\0' 2>/dev/null \
@@ -2974,51 +3099,30 @@ op_files_search() {
 # ---------------------------------------------------------------------------
 op_files_trash_list() {
     local scope="$1" name="$2"
-    local base trash_dir
+    local base
     base=$(fm_resolve_base "$scope" "$name")
-    trash_dir="${base}/.trash"
-    [[ -d "$trash_dir" ]] || return 0
-
-    local entry entry_base origpath mtime size type
-    shopt -s nullglob
-    for entry in "$trash_dir"/*; do
-        case "$entry" in *.origpath) continue ;; esac
-        entry_base=$(basename "$entry")
-        origpath=""
-        [[ -f "${entry}.origpath" ]] && origpath=$(cat "${entry}.origpath" 2>/dev/null)
-        mtime=$(stat -c '%Y' "$entry" 2>/dev/null || echo 0)
-        size=$(stat -c '%s' "$entry" 2>/dev/null || echo 0)
-        type="f"
-        [[ -d "$entry" ]] && type="d"
-        printf '%s\t%s\t%s\t%s\t%s\0' "$type" "$size" "$mtime" "$entry_base" "$origpath"
-    done
-    shopt -u nullglob
+    run_fn_as "$(fm_user_for_scope "$scope")" u_trash_list "${base}/.trash"
 }
 
 op_files_trash_restore() {
     local scope="$1" name="$2" trash_entry="$3"
     fm_require_basename "$trash_entry" "trash entry"
-    local base trash_dir target sidecar origpath dest
+    local base trash_dir target sidecar origpath dest user
     base=$(fm_resolve_base "$scope" "$name")
+    user=$(fm_user_for_scope "$scope")
     trash_dir="${base}/.trash"
     target="${trash_dir}/${trash_entry}"
     sidecar="${target}.origpath"
-    [[ -e "$target" ]] || fail "Item trash tidak ditemukan: $trash_entry"
+    [[ -e "$target" || -L "$target" ]] || fail "Item trash tidak ditemukan: $trash_entry"
     [[ -f "$sidecar" ]] || fail "Info lokasi asal tidak ditemukan untuk: $trash_entry"
-    origpath=$(cat "$sidecar")
+    origpath=$(run_as_user "$user" cat -- "$sidecar")
     fm_require_safe_relpath "$origpath" "lokasi asal"
-    # require_path_within (realpath-based containment), NOT just a string
-    # '..' check - closes off traversal/symlink escape even from a
-    # corrupted/crafted sidecar file, same guarantee the zip-slip guard
-    # in op_files_extract_zip already relies on.
+    # realpath-based containment, not just a string check - closes off
+    # traversal/symlink escape even from a crafted sidecar file.
     dest=$(require_path_within "${base}/${origpath}" "$base")
-    [[ -e "$dest" ]] && fail "Sudah ada item di lokasi asal ($origpath) - pindahkan/hapus dulu yang ada, baru restore"
-    mkdir -p "$(dirname "$dest")"
-    mv -- "$target" "$dest"
-    rm -f "$sidecar"
-    local owner
-    owner=$(fm_owner_for_scope "$scope")
-    chown -R "$owner" "$dest"
+    [[ -e "$dest" || -L "$dest" ]] && fail "Sudah ada item di lokasi asal ($origpath) - pindahkan/hapus dulu yang ada, baru restore"
+    fm_refuse_top_level "$scope" "$origpath" "memulihkan folder"
+    run_fn_as "$user" u_trash_restore "$target" "$dest" "$sidecar"
     fm_reapply_terminal_acl "$dest"
     echo "OK: restored $trash_entry -> $origpath"
 }
@@ -3026,25 +3130,19 @@ op_files_trash_restore() {
 op_files_trash_delete() {
     local scope="$1" name="$2" trash_entry="$3"
     fm_require_basename "$trash_entry" "trash entry"
-    local base trash_dir target
+    local base target
     base=$(fm_resolve_base "$scope" "$name")
-    trash_dir="${base}/.trash"
-    target="${trash_dir}/${trash_entry}"
-    [[ -e "$target" ]] || fail "Item trash tidak ditemukan: $trash_entry"
-    rm -rf -- "$target" "${target}.origpath"
+    target="${base}/.trash/${trash_entry}"
+    [[ -e "$target" || -L "$target" ]] || fail "Item trash tidak ditemukan: $trash_entry"
+    run_as_user "$(fm_user_for_scope "$scope")" rm -rf -- "$target" "${target}.origpath"
     echo "OK: permanently deleted $trash_entry"
 }
 
 op_files_trash_empty() {
     local scope="$1" name="$2"
-    local base trash_dir
+    local base
     base=$(fm_resolve_base "$scope" "$name")
-    trash_dir="${base}/.trash"
-    if [[ -d "$trash_dir" ]]; then
-        shopt -s dotglob nullglob
-        rm -rf -- "$trash_dir"/*
-        shopt -u dotglob nullglob
-    fi
+    run_fn_as "$(fm_user_for_scope "$scope")" u_trash_empty "${base}/.trash"
     echo "OK: trash emptied"
 }
 
@@ -3057,15 +3155,8 @@ op_backup_tar_website() {
     require_match "$domain" "$RE_DOMAIN" "domain"
     require_path_within "$outfile" "$BACKUP_BASE" >/dev/null
     local src="${WWW_BASE}/${domain}"
-    [[ -d "$src" ]] || fail "Direktori website tidak ditemukan: $src"
-    mkdir -p "$(dirname "$outfile")"
-    # Excludes Recycle Bin contents (see op_files_delete) - without this,
-    # backups grow forever (trash never auto-expires) AND restoring a
-    # backup would resurrect files the admin deliberately deleted before
-    # that backup was taken.
-    tar -czf "$outfile" --exclude="${domain}/.trash" -C "$WWW_BASE" "$domain"
-    chown panel:panel "$outfile"
-    chmod 640 "$outfile"
+    [[ -d "$src" && ! -L "$src" ]] || fail "Direktori website tidak ditemukan: $src"
+    backup_tar_as www-data "$WWW_BASE" "$domain" "$outfile"
     echo "OK: backup ${domain} -> ${outfile}"
 }
 
@@ -3074,32 +3165,50 @@ op_backup_tar_nodeapp() {
     require_match "$app" "$RE_APPNAME" "appname"
     require_path_within "$outfile" "$BACKUP_BASE" >/dev/null
     local src="${NODEAPPS_BASE}/${app}"
-    [[ -d "$src" ]] || fail "Direktori aplikasi tidak ditemukan: $src"
-    mkdir -p "$(dirname "$outfile")"
-    tar -czf "$outfile" --exclude="${app}/.trash" -C "$NODEAPPS_BASE" "$app"
-    chown panel:panel "$outfile"
-    chmod 640 "$outfile"
+    [[ -d "$src" && ! -L "$src" ]] || fail "Direktori aplikasi tidak ditemukan: $src"
+    backup_tar_as nodeapps "$NODEAPPS_BASE" "$app" "$outfile"
     echo "OK: backup ${app} -> ${outfile}"
+}
+
+# The site is READ by its owner (tar streams to stdout) and the archive is
+# WRITTEN by 'panel' into its own backup folder - root touches neither.
+# Recycle Bin contents are excluded (see op_files_delete).
+backup_tar_as() {
+    local user="$1" base="$2" name="$3" outfile="$4"
+    run_as_user panel mkdir -p -- "$(dirname "$outfile")"
+    run_as_user "$user" tar -czf - --exclude="${name}/.trash" -C "$base" -- "$name" \
+        | run_as_user panel sh -c 'umask 027; t=$(mktemp -p "$(dirname -- "$1")" .backup.XXXXXX) || exit 1; if cat > "$t"; then chmod 640 -- "$t" && mv -f -- "$t" "$1"; else rm -f -- "$t"; exit 1; fi' sh "$outfile" \
+        || fail "Gagal membuat arsip ${name}"
 }
 
 op_restore_tar_website() {
     local infile="$1" domain="$2"
     require_match "$domain" "$RE_DOMAIN" "domain"
-    require_path_within "$infile" "$BACKUP_BASE" >/dev/null
+    infile=$(require_path_within "$infile" "$BACKUP_BASE")
     [[ -f "$infile" ]] || fail "File backup tidak ditemukan: $infile"
-    tar -xzf "$infile" -C "$WWW_BASE"
-    chown -R www-data:www-data "${WWW_BASE}/${domain}"
+    restore_tar_as www-data "$WWW_BASE" "$domain" "$infile"
     echo "OK: restore ${domain} <- ${infile}"
 }
 
 op_restore_tar_nodeapp() {
     local infile="$1" app="$2"
     require_match "$app" "$RE_APPNAME" "appname"
-    require_path_within "$infile" "$BACKUP_BASE" >/dev/null
+    infile=$(require_path_within "$infile" "$BACKUP_BASE")
     [[ -f "$infile" ]] || fail "File backup tidak ditemukan: $infile"
-    tar -xzf "$infile" -C "$NODEAPPS_BASE"
-    chown -R nodeapps:nodeapps "${NODEAPPS_BASE}/${app}"
+    restore_tar_as nodeapps "$NODEAPPS_BASE" "$app" "$infile"
     echo "OK: restore ${app} <- ${infile}"
+}
+
+# Extracts ONLY the "<name>/..." members of the archive (a tampered backup
+# can't reach another site), as the site's owner (no root-owned or
+# setuid files, no writes outside what that user may write).
+restore_tar_as() {
+    local user="$1" base="$2" name="$3" infile="$4"
+    ensure_site_root_dir "${base}/${name}" "$user"
+    run_as_user panel cat -- "$infile" \
+        | run_as_user "$user" tar -xzf - -C "$base" --no-same-owner --no-same-permissions -- "$name" \
+        || fail "Gagal memulihkan ${name} dari ${infile}"
+    fm_reapply_terminal_acl "${base}/${name}"
 }
 
 # Mirrors an already-completed local backup to S3-compatible remote
