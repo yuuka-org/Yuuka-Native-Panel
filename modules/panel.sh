@@ -115,6 +115,10 @@ module_panel_deploy_files() {
 module_panel_configure_fpm_pool() {
     log_step "Konfigurasi PHP-FPM pool khusus panel (PHP ${PHP_DEFAULT_VERSION})"
 
+    # Only ONE PHP version may define this pool (fixed socket path) - see
+    # php_fpm_pool_claim in lib.sh.
+    php_fpm_pool_claim panel "$PHP_DEFAULT_VERSION"
+
     local pool_file="/etc/php/${PHP_DEFAULT_VERSION}/fpm/pool.d/panel.conf"
 
     write_file_if_changed "$pool_file" <<EOF

@@ -301,6 +301,60 @@ write_file_if_changed() {
     return 0
 }
 
+# ---------------------------------------------------------------------------
+# Dedicated PHP-FPM pools (panel.conf, phpmyadmin.conf) listen on a FIXED
+# socket path (/run/php/panel.sock, /run/php/phpmyadmin.sock) no matter
+# which PHP version serves them. If the same pool file is left behind under
+# a second /etc/php/<ver>/fpm/pool.d/ (PHP default version changed, update.sh
+# rebuilt phpMyAdmin under a different version than before, ...), whichever
+# php<ver>-fpm starts second dies with "Another FPM instance seems to already
+# listen on /run/php/<pool>.sock" - taking every OTHER site on that PHP
+# version down with it (shown red in Sistem > Status & Restart Layanan).
+#
+# php_fpm_pool_claim <pool> <version>: removes <pool>.conf from every PHP
+# version except <version> (backup kept in BACKUP_ROOT) and restarts those
+# versions so they release the socket and recover. Call BEFORE writing the
+# pool file for <version> and restarting it.
+# ---------------------------------------------------------------------------
+php_fpm_pool_claim() {
+    local pool="$1" keep="$2" f ver
+    for f in /etc/php/*/fpm/pool.d/"${pool}".conf; do
+        [[ -e "$f" ]] || continue
+        ver="${f#/etc/php/}"; ver="${ver%%/*}"
+        [[ "$ver" == "$keep" ]] && continue
+        backup_path "$f"
+        rm -f "$f"
+        log_info "Pool '${pool}' duplikat dihapus dari PHP ${ver} (dilayani PHP ${keep})"
+        if systemctl is-enabled --quiet "php${ver}-fpm" 2>/dev/null || systemctl is-active --quiet "php${ver}-fpm" 2>/dev/null; then
+            systemctl reset-failed "php${ver}-fpm" 2>/dev/null || true
+            systemctl restart "php${ver}-fpm" 2>/dev/null \
+                && log_ok "php${ver}-fpm di-restart tanpa pool '${pool}'" \
+                || log_warn "php${ver}-fpm gagal di-restart - cek: journalctl -u php${ver}-fpm"
+        fi
+    done
+}
+
+# PHP version that actually serves the panel's own pool (panel.conf). With a
+# leftover duplicate, the version whose php-fpm currently OWNS
+# /run/php/panel.sock wins (that is the one the panel is running on); else
+# the newest version that has the file. Prints nothing / returns 1 if none.
+panel_pool_php_version() {
+    local -a vers=() f ver owner
+    for f in /etc/php/*/fpm/pool.d/panel.conf; do
+        [[ -e "$f" ]] || continue
+        ver="${f#/etc/php/}"; vers+=("${ver%%/*}")
+    done
+    [[ ${#vers[@]} -gt 0 ]] || return 1
+    if [[ ${#vers[@]} -gt 1 ]] && command -v ss >/dev/null 2>&1; then
+        owner=$(ss -xlpn 2>/dev/null | grep -F '/run/php/panel.sock' | grep -oE 'php-fpm[0-9]+\.[0-9]+' | head -1)
+        owner="${owner#php-fpm}"
+        for ver in "${vers[@]}"; do
+            [[ "$ver" == "$owner" ]] && { printf '%s' "$ver"; return 0; }
+        done
+    fi
+    printf '%s\n' "${vers[@]}" | sort -V | tail -1 | tr -d '\n'
+}
+
 require_root() {
     if [[ "$EUID" -ne 0 ]]; then
         die "Script ini harus dijalankan sebagai root. Gunakan: sudo bash install.sh"

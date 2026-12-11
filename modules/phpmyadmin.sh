@@ -156,6 +156,10 @@ module_phpmyadmin_configure_fpm_pool() {
     chown panel:panel "$PHPMYADMIN_SIGNON_SESSION_DIR"
     chmod 770 "$PHPMYADMIN_SIGNON_SESSION_DIR"
 
+    # Only ONE PHP version may define this pool (fixed socket path) - see
+    # php_fpm_pool_claim in lib.sh.
+    php_fpm_pool_claim phpmyadmin "$php_version"
+
     local pool_file="/etc/php/${php_version}/fpm/pool.d/phpmyadmin.conf"
     write_file_if_changed "$pool_file" <<EOF
 [phpmyadmin]
@@ -186,6 +190,7 @@ php_admin_value[error_log] = /opt/server-panel/storage/logs/phpmyadmin-fpm-error
 php_admin_flag[log_errors] = on
 EOF
 
+    systemctl reset-failed "php${php_version}-fpm" 2>/dev/null || true
     systemctl restart "php${php_version}-fpm"
     log_ok "Pool 'phpmyadmin' aktif pada php${php_version}-fpm (${PHPMYADMIN_POOL_SOCK})"
     state_mark "phpmyadmin:fpm_pool"

@@ -102,15 +102,22 @@ module_php_run_all
 # field in Settings, which an operator could have overwritten by hand and
 # which may not even point at this server).
 PMA_PATH_SNIPPET="${NGINX_SNIPPETS}/includes/phpmyadmin.conf"
+# phpMyAdmin's pool shares the signon session dir + 'panel' UID with the
+# panel's own pool, so it follows the PHP version the PANEL runs on - not
+# PHP_DEFAULT_VERSION (the CLI/new-site default, which an admin can switch
+# in Sistem). Using the latter used to leave phpmyadmin.conf under two PHP
+# versions at once, crashing one of them on the shared socket.
+PMA_PHP_VERSION="$(panel_pool_php_version 2>/dev/null || true)"
+PMA_PHP_VERSION="${PMA_PHP_VERSION:-${PHP_DEFAULT_VERSION:-8.3}}"
 PMA_SUBDOMAIN_CONF=$(find "$NGINX_SITES_AVAILABLE" -maxdepth 1 -name 'pma-*.conf' 2>/dev/null | head -1)
 
 if [[ -f "$PMA_PATH_SNIPPET" && -n "$PANEL_DOMAIN" ]]; then
-    module_phpmyadmin_run_all && module_phpmyadmin_generate_nginx "${PHP_DEFAULT_VERSION:-8.3}" "path" "$PANEL_DOMAIN" \
+    module_phpmyadmin_run_all && module_phpmyadmin_generate_nginx "$PMA_PHP_VERSION" "path" "$PANEL_DOMAIN" \
         || log_warn "Rebuild phpMyAdmin (mode path) gagal, cek log di atas. Bisa dicoba lagi: sudo yp custom-build phpmyadmin"
 elif [[ -n "$PMA_SUBDOMAIN_CONF" ]]; then
     PMA_DOMAIN="$(basename "$PMA_SUBDOMAIN_CONF" .conf)"
     PMA_DOMAIN="${PMA_DOMAIN#pma-}"
-    module_phpmyadmin_run_all && module_phpmyadmin_generate_nginx "${PHP_DEFAULT_VERSION:-8.3}" "subdomain" "$PMA_DOMAIN" \
+    module_phpmyadmin_run_all && module_phpmyadmin_generate_nginx "$PMA_PHP_VERSION" "subdomain" "$PMA_DOMAIN" \
         || log_warn "Rebuild phpMyAdmin (mode subdomain) gagal, cek log di atas. Bisa dicoba lagi: sudo yp custom-build phpmyadmin"
 else
     log_info "phpMyAdmin belum pernah dikonfigurasi (atau domain panel tidak terdeteksi) - lewati rebuild-nya"

@@ -64,11 +64,11 @@ panel_vhost_file() {
 }
 
 panel_php_fpm_service() {
-    local pool_file
-    pool_file=$(grep -rl '^user = panel' /etc/php/*/fpm/pool.d/panel.conf 2>/dev/null | head -1)
-    [[ -n "$pool_file" ]] || { printf ''; return 1; }
+    # panel_pool_php_version (lib.sh) - picks the version that really serves
+    # the panel even if a stale duplicate panel.conf exists elsewhere (the
+    # old "first glob match" picked php8.2 over php8.4 alphabetically).
     local ver
-    ver=$(echo "$pool_file" | sed -E 's#/etc/php/([^/]+)/fpm/pool\.d/panel\.conf#\1#')
+    ver=$(panel_pool_php_version) || { printf ''; return 1; }
     printf 'php%s-fpm' "$ver"
 }
 
