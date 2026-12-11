@@ -161,6 +161,9 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
     </span>
   </div>
   <div class="card-body p-0">
+    <?php if (($ecoNote = NodeWorkerService::lastEcosystemNote()) !== null): ?>
+    <div class="alert alert-warning small m-3 mb-0 py-2"><i class="bi bi-exclamation-triangle me-1"></i><?= e($ecoNote) ?></div>
+    <?php endif; ?>
     <?php if ($adoptedNow !== []): ?>
     <div class="alert alert-success small m-3 mb-0 py-2"><i class="bi bi-check2-circle me-1"></i>Diimpor dari file: <?= e(implode(', ', $adoptedNow)) ?> - sekarang dikelola panel dan tidak akan hilang saat env diubah.</div>
     <?php endif; ?>

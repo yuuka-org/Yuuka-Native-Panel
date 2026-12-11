@@ -141,12 +141,35 @@ function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $no
 /** @return array<int,array<string,mixed>> apps[] entries of the app's current ecosystem file */
 function nodejs_ecosystem_read(string $appName): array
 {
+    return nodejs_ecosystem_inspect($appName)['apps'];
+}
+
+/**
+ * Reads ecosystem.config.cjs as it is on disk.
+ *
+ * @return array{apps: array<int, array<string, mixed>>, repaired: bool, error: ?string}
+ *   error    - why the file does not load as-is (syntax error + line), or null
+ *   repaired - true when apps[] could still be read after fixing a missing
+ *              comma between two entries (read-only fix, file untouched)
+ */
+function nodejs_ecosystem_inspect(string $appName): array
+{
     $result = Executor::run('pm2-ecosystem-read', [$appName], null, 20);
     if (!$result['ok']) {
-        return [];
+        return ['apps' => [], 'repaired' => false, 'error' => trim((string) $result['output']) ?: 'ecosystem.config.cjs tidak bisa dibaca'];
     }
     $decoded = json_decode($result['output'], true);
-    return is_array($decoded) ? array_values(array_filter($decoded, 'is_array')) : [];
+    if (is_array($decoded) && array_is_list($decoded)) { // older panel-exec.sh output
+        return ['apps' => array_values(array_filter($decoded, 'is_array')), 'repaired' => false, 'error' => null];
+    }
+    if (!is_array($decoded)) {
+        return ['apps' => [], 'repaired' => false, 'error' => 'Output pembacaan ecosystem.config.cjs tidak valid'];
+    }
+    return [
+        'apps' => array_values(array_filter((array) ($decoded['apps'] ?? []), 'is_array')),
+        'repaired' => !empty($decoded['repaired']),
+        'error' => is_string($decoded['error'] ?? null) ? $decoded['error'] : null,
+    ];
 }
 
 function nodejs_pm2_start(string $pm2Name): array

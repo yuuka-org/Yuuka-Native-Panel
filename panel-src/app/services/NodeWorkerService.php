@@ -330,12 +330,38 @@ final class NodeWorkerService
      *
      * @return string[] names adopted
      */
+    /**
+     * Result of the last ecosystem.config.cjs read done by
+     * adoptManualWorkers() - lets pages explain WHY nothing was imported
+     * (syntax error in a hand-edited file) instead of "nothing to import".
+     *
+     * @var array{apps: array, repaired: bool, error: ?string}|null
+     */
+    public static ?array $lastEcosystemRead = null;
+
+    /** Human-readable note about the last read, or null when the file was fine. */
+    public static function lastEcosystemNote(): ?string
+    {
+        $r = self::$lastEcosystemRead;
+        if ($r === null || $r['error'] === null) {
+            return null;
+        }
+        if ($r['repaired']) {
+            return "ecosystem.config.cjs berisi kesalahan sintaks ({$r['error']}) - kemungkinan koma hilang di antara entri apps[]. "
+                . 'Isinya tetap terbaca dan entri tambahan diimpor; file akan ditulis ulang dengan benar oleh panel saat diterapkan.';
+        }
+        return "ecosystem.config.cjs tidak valid dan tidak bisa dibaca: {$r['error']}. Perbaiki file tersebut (atau tambahkan worker lewat form), "
+            . 'lalu coba Import lagi. Saat panel menulis ulang file, salinan file lama disimpan sebagai ecosystem.config.cjs.invalid-<waktu>.';
+    }
+
     public static function adoptManualWorkers(array $app, ?int $userId = null): array
     {
         if (!self::tableReady() || !Validator::appName((string) $app['app_name'])) {
             return [];
         }
-        $entries = nodejs_ecosystem_read((string) $app['app_name']);
+        $read = nodejs_ecosystem_inspect((string) $app['app_name']);
+        self::$lastEcosystemRead = $read;
+        $entries = $read['apps'];
         if (count($entries) < 2) {
             return [];
         }

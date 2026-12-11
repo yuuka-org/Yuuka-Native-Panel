@@ -442,6 +442,13 @@ memory; otomatis mewarisi semua env app). Membuka tab ini juga langsung
 mengimpor entri `apps[]` yang masih ditulis manual di file ke database,
 tanpa redeploy.
 
+Kalau file hasil edit manual punya kesalahan sintaks, panel menampilkan
+pesannya beserta nomor baris (tidak lagi "tidak ada entri tambahan").
+Koma yang hilang di antara dua entri `apps[]` (`} {`) diperbaiki otomatis
+saat dibaca sehingga worker tetap terimpor. File yang benar-benar tidak
+bisa dibaca disalin dulu ke `ecosystem.config.cjs.invalid-<waktu>` sebelum
+panel menulis ulang file tersebut.
+
 ### Worker (`nodejs_workers.php`)
 
 Proses PM2 tambahan milik satu aplikasi (queue worker, scheduler, dst.),

@@ -617,6 +617,14 @@ op_pm2_deploy() {
     # as CommonJS. Remove any stale pre-.cjs-fix file from an older deploy
     # so it can't linger and confuse a manual `pm2 start`.
     rm -f "${app_dir}/ecosystem.config.js"
+    # An existing file that no longer even loads (hand edit with a syntax
+    # error) is kept next to it before being replaced, so whatever was
+    # written into it by hand is never lost without a trace.
+    local current_eco="${app_dir}/ecosystem.config.cjs"
+    if [[ -f "$current_eco" && ! -L "$current_eco" ]] \
+        && ! as_nodeapps "node -e 'require(process.argv[1])' '${current_eco}'" >/dev/null 2>&1; then
+        run_as_user nodeapps cp -p -- "$current_eco" "${current_eco}.invalid-$(date +%Y%m%d%H%M%S)" || true
+    fi
     mv "$tmp" "${app_dir}/ecosystem.config.cjs"
     chown -R nodeapps:nodeapps "$app_dir"
     chmod 750 "$app_dir"
@@ -754,11 +762,50 @@ op_pm2_ecosystem_read() {
     local file="${NODEAPPS_BASE}/${app}/ecosystem.config.cjs"
     require_path_within "$(dirname "$file")" "$NODEAPPS_BASE" >/dev/null
     if [[ ! -f "$file" ]]; then
-        echo "[]"
+        echo '{"apps":[],"repaired":false,"error":null}'
         return 0
     fi
-    as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(JSON.stringify([].concat(c.apps||[])))' '${file}'" \
-        || fail "ecosystem.config.cjs tidak bisa dibaca"
+    # Output: {"apps":[...], "repaired":bool, "error":string|null}. A file
+    # with a syntax error used to be reported as "no extra entries" and
+    # then silently overwritten; now the error (with line number) is
+    # returned, and the most common hand-edit mistake - a missing comma
+    # between two apps[] objects - is repaired for reading only.
+    # Evaluated as nodeapps (the file is writable by the app's own code).
+    as_nodeapps "node - '${file}'" <<'ECOSYSTEM_READ_JS' || fail "ecosystem.config.cjs tidak bisa dibaca"
+const fs = require('fs'), vm = require('vm'), path = require('path');
+const file = process.argv[process.argv.length - 1];
+const out = { apps: [], repaired: false, error: null };
+function load(src) {
+  const m = { exports: {} };
+  vm.runInNewContext(src, {
+    module: m, exports: m.exports, require: require, process: process, console: console,
+    __filename: file, __dirname: path.dirname(file),
+  }, { filename: file, timeout: 5000 });
+  return m.exports;
+}
+function describe(e) {
+  const msg = String((e && e.message) || e);
+  const m = String((e && e.stack) || '').split('\n')[0].match(/:(\d+)$/);
+  return m ? msg + ' (baris ' + m[1] + ')' : msg;
+}
+let cfg = null;
+const src = fs.readFileSync(file, 'utf8');
+try {
+  cfg = load(src);
+} catch (e) {
+  out.error = describe(e);
+  // Kesalahan tulis-tangan paling umum: koma hilang di antara dua objek
+  // apps[] ("} {"). Hanya dipakai kalau hasilnya benar-benar valid.
+  const fixed = src.replace(/\}(\s*)\{/g, '},$1{');
+  if (fixed !== src) {
+    try { cfg = load(fixed); out.repaired = true; } catch (e2) { /* tetap error asli */ }
+  }
+}
+if (cfg) {
+  out.apps = [].concat((cfg && cfg.apps) || []).filter(function (a) { return a && typeof a === 'object'; });
+}
+process.stdout.write(JSON.stringify(out));
+ECOSYSTEM_READ_JS
 }
 
 op_pm2_start() {

@@ -32,8 +32,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('success', 'Worker dihapus dan prosesnya dihentikan.');
         } elseif ($action === 'adopt') {
             $adopted = NodeWorkerService::adoptManualWorkers($app, $user['id']);
+            $note = NodeWorkerService::lastEcosystemNote();
+            if ($note !== null) {
+                flash(($adopted === [] ? 'error' : 'warning'), $note);
+            }
             if ($adopted === []) {
-                flash('info', 'Tidak ada entri tambahan di ecosystem.config.cjs yang belum dikelola panel.');
+                if ($note === null) {
+                    flash('info', 'Tidak ada entri tambahan di ecosystem.config.cjs yang belum dikelola panel.');
+                }
             } else {
                 NodeService::applyEnv($id, [], false);
                 flash('success', 'Diimpor dari ecosystem.config.cjs: ' . implode(', ', $adopted) . '.');
