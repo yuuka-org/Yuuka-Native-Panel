@@ -78,6 +78,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
           <td>
             <?php $badgeClass = $b['status'] === 'completed' ? 'success' : ($b['status'] === 'failed' ? 'danger' : 'warning'); ?>
             <span class="badge text-bg-<?= $badgeClass ?>"><?= e($b['status']) ?></span>
+            <?= BackupService::locationBadges($b) ?>
           </td>
           <td class="small text-muted"><?= e($b['created_at']) ?></td>
           <td class="text-end"><a href="/settings_backup" class="btn btn-sm btn-outline-secondary">Kelola</a></td>

@@ -7,17 +7,13 @@ Rbac::require('backup.view');
 $user = Auth::user();
 
 if (($_GET['download'] ?? '') !== '') {
-    $path = BackupService::downloadPath((int) $_GET['download']);
-    if ($path === null) {
-        flash('error', 'File backup tidak ditemukan.');
+    // Backups moved to the cloud are fetched back for the download.
+    try {
+        BackupService::streamDownload((int) $_GET['download'], $user['id']);
+    } catch (RuntimeException $e) {
+        flash('error', $e->getMessage());
         redirect('/settings_backup');
     }
-    ActivityLog::record($user['id'], 'backup.download', 'Download backup: ' . basename($path));
-    header('Content-Type: application/octet-stream');
-    header('Content-Disposition: attachment; filename="' . basename($path) . '"');
-    header('Content-Length: ' . filesize($path));
-    readfile($path);
-    exit;
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -56,6 +52,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             } else {
                 flash('success', 'Konfigurasi Cloud Storage S3 disimpan.');
+            }
+        } elseif ($action === 'storage_policy_save') {
+            Rbac::require('backup.manage');
+            CloudBackupService::saveStoragePolicy(($_POST['delete_local'] ?? '') === '1', $user['id']);
+            flash('success', 'Kebijakan penyimpanan backup disimpan.');
+        } elseif ($action === 'cloud_move_all') {
+            Rbac::require('backup.manage');
+            $res = CloudBackupService::moveAllToCloud($user['id']);
+            $msg = "{$res['uploaded']} upload berhasil, {$res['moved']} salinan lokal dihapus (sudah aman di cloud).";
+            if ($res['failed'] !== []) {
+                flash('warning', $msg . ' Gagal: ' . implode(', ', $res['failed']) . ' - lihat status upload di kartu Cloud Storage.');
+            } else {
+                flash('success', $msg);
             }
         } elseif ($action === 'cloud_test') {
             Rbac::require('backup.manage');
@@ -109,6 +118,15 @@ $cloudConfig = CloudBackupService::s3Config();
 $s3Last = CloudBackupService::lastStatus('s3');
 $gdriveLast = CloudBackupService::lastStatus('gdrive');
 $cloudAnyActive = CloudBackupService::isS3Configured() || CloudBackupService::isGdriveConfigured();
+$deleteLocal = CloudBackupService::deleteLocalEnabled();
+$localCount = 0;
+$localBytes = 0;
+foreach ($backups as $b) {
+    if ($b['status'] === 'completed' && BackupService::hasLocalCopy($b)) {
+        $localCount++;
+        $localBytes += (int) $b['size_bytes'];
+    }
+}
 // Backblaze B2: region yang dipakai untuk tanda tangan diambil dari endpoint.
 $b2Region = preg_match('#^https?://s3\.([a-z0-9-]+)\.backblazeb2\.com/?$#', $cloudConfig['endpoint'], $m) ? $m[1] : '';
 $gdriveConfig = CloudBackupService::gdriveConfig();
@@ -161,7 +179,7 @@ function settings_backup_format_bytes(int $bytes): string
     <p class="text-muted small">
       Setiap backup lokal yang berhasil dibuat (manual maupun terjadwal) otomatis diunggah ke sini kalau diaktifkan.
       Backblaze B2 memakai endpoint S3-compatible-nya sendiri (mis. <code>https://s3.us-west-002.backblazeb2.com</code>) - kosongkan Endpoint untuk AWS S3 asli.
-      Backup yang dibuat <strong>sebelum</strong> ini diaktifkan tidak ikut terunggah otomatis - gunakan tombol <i class="bi bi-cloud-upload"></i> di tabel riwayat di bawah.
+      Backup yang dibuat <strong>sebelum</strong> ini diaktifkan tidak ikut terunggah otomatis - gunakan <strong>Pindahkan semua ke Cloud</strong> di kartu Penyimpanan Backup, atau tombol <i class="bi bi-cloud-upload"></i> per backup.
     </p>
     <?php settings_backup_last_status($s3Last, 'S3'); ?>
     <form method="post">
@@ -267,6 +285,37 @@ function settings_backup_format_bytes(int $bytes): string
       <?php endif; ?>
       </fieldset>
     </form>
+  </div>
+</div>
+
+<div class="card stat-card mb-4">
+  <div class="card-header bg-white fw-semibold">Penyimpanan Backup</div>
+  <div class="card-body">
+    <form method="post">
+      <?= Csrf::field() ?>
+      <input type="hidden" name="action" value="storage_policy_save">
+      <fieldset <?= Rbac::can($user['role'], 'backup.manage') ? '' : 'disabled' ?>>
+      <div class="form-check form-switch">
+        <input type="checkbox" class="form-check-input" id="deleteLocal" name="delete_local" value="1" <?= $deleteLocal ? 'checked' : '' ?> onchange="this.form.submit()">
+        <label class="form-check-label" for="deleteLocal">Pindahkan ke cloud: hapus salinan lokal setelah backup berhasil diunggah ke <strong>semua</strong> Cloud Storage yang aktif</label>
+      </div>
+      <div class="form-text mb-3">
+        Salinan lokal hanya dihapus setelah upload terkonfirmasi berhasil. Restore &amp; download tetap bisa - file diambil dulu dari cloud, lalu dihapus lagi setelah selesai.
+        Menghapus backup di panel juga menghapus salinannya di cloud.
+        <?php if (!$cloudAnyActive): ?><span class="text-warning">Belum ada Cloud Storage aktif - semua backup tetap disimpan lokal.</span><?php endif; ?>
+      </div>
+      </fieldset>
+    </form>
+    <div class="d-flex align-items-center gap-3 flex-wrap">
+      <span class="small text-muted"><i class="bi bi-hdd me-1"></i><?= (int) $localCount ?> backup masih di server (<?= e(settings_backup_format_bytes($localBytes)) ?>)</span>
+      <?php if ($cloudAnyActive && $localCount > 0 && Rbac::can($user['role'], 'backup.manage')): ?>
+      <form method="post" class="d-inline" data-confirm="Unggah semua backup lokal yang belum ada di cloud<?= $deleteLocal ? ', lalu hapus salinan lokalnya' : '' ?>?">
+        <?= Csrf::field() ?>
+        <input type="hidden" name="action" value="cloud_move_all">
+        <button class="btn btn-sm btn-primary"><i class="bi bi-cloud-arrow-up me-1"></i><?= $deleteLocal ? 'Pindahkan semua ke Cloud' : 'Unggah semua ke Cloud' ?></button>
+      </form>
+      <?php endif; ?>
+    </div>
   </div>
 </div>
 
@@ -386,7 +435,7 @@ function toggleScheduleTargetFields() {
 <div class="card stat-card">
   <div class="card-body p-0">
     <table class="table table-hover mb-0 align-middle">
-      <thead class="table-light"><tr><th>Tipe</th><th>Target</th><th>Ukuran</th><th>Status</th><th>Cloud</th><th>Dibuat</th><th class="text-end">Aksi</th></tr></thead>
+      <thead class="table-light"><tr><th>Tipe</th><th>Target</th><th>Ukuran</th><th>Status</th><th>Lokasi</th><th>Dibuat</th><th class="text-end">Aksi</th></tr></thead>
       <tbody>
       <?php if (empty($backups)): ?>
         <tr><td colspan="7" class="text-center text-muted py-4">Belum ada backup</td></tr>
@@ -401,15 +450,13 @@ function toggleScheduleTargetFields() {
             <span class="badge text-bg-<?= $badgeClass ?>"><?= e($b['status']) ?></span>
           </td>
           <td>
-            <?php if (!empty($b['cloud_uploaded'])): ?><span class="badge text-bg-info me-1" title="S3 - <?= e((string) $b['cloud_uploaded_at']) ?>">S3</span><?php endif; ?>
-            <?php if (!empty($b['cloud_uploaded_gdrive'])): ?><span class="badge text-bg-info" title="Google Drive - <?= e((string) $b['cloud_uploaded_gdrive_at']) ?>">GDrive</span><?php endif; ?>
-            <?php if (empty($b['cloud_uploaded']) && empty($b['cloud_uploaded_gdrive'])): ?><span class="text-muted">-</span><?php endif; ?>
+            <?= BackupService::locationBadges($b) ?: '<span class="text-muted">-</span>' ?>
           </td>
           <td class="small text-muted"><?= e($b['created_at']) ?></td>
           <td class="text-end">
             <a href="/settings_backup?download=<?= (int) $b['id'] ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download"></i></a>
             <?php if (Rbac::can($user['role'], 'backup.manage')): ?>
-            <?php if ($cloudAnyActive && $b['status'] === 'completed'): ?>
+            <?php if ($cloudAnyActive && $b['status'] === 'completed' && BackupService::hasLocalCopy($b)): ?>
             <form method="post" class="d-inline">
               <?= Csrf::field() ?>
               <input type="hidden" name="action" value="cloud_upload">

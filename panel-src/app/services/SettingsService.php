@@ -51,6 +51,7 @@ final class SettingsService
         'backup_cloud_gdrive_client_secret_enc',
         'backup_cloud_gdrive_folder_id',
         'backup_cloud_gdrive_path_prefix',
+        'backup_cloud_delete_local',
     ];
 
     public static function get(string $key, string $default = ''): string

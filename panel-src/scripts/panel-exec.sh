@@ -3235,20 +3235,37 @@ restore_tar_as() {
 # argv, so they never show up in `ps` output; they're only ever exported
 # as env vars for the single `aws` subprocess call below, not written to
 # disk or logged anywhere.
-# Reads the S3 config JSON (stdin, saved to $1 by the caller) into the
-# S3_* globals. Backblaze B2: the signing region MUST be the one in the
-# endpoint (s3.<region>.backblazeb2.com, e.g. eu-central-003) - a shorter
-# "eu-central" typed in the form made every request fail its signature
-# check, so the region is taken from the endpoint whenever it's a B2 one.
+# ---------------------------------------------------------------------------
+# Cloud backup targets. Every aws / rclone call runs as the 'panel' user
+# (owner of storage/backups), never root. Config (with secrets) always comes
+# from stdin as JSON, never argv.
+# ---------------------------------------------------------------------------
+
+# Object key / Drive path of a backup in the cloud: relative, no "..".
+RE_CLOUD_KEY='^[A-Za-z0-9._-][A-Za-z0-9._/-]{0,511}$'
+
+require_cloud_key() {
+    require_match "$1" "$RE_CLOUD_KEY" "cloud key"
+    case "/$1/" in */../*|*/./*|*//*) fail "Cloud key tidak valid: $1" ;; esac
+}
+
+# Reads the S3 config JSON (stdin) into the S3_* globals. Backblaze B2: the
+# signing region MUST be the one in the endpoint (s3.<region>.backblazeb2.com,
+# e.g. eu-central-003) - a shorter "eu-central" typed in the form made every
+# request fail its signature check, so it's taken from a B2 endpoint.
 s3_load_config() {
-    local f="$1"
     command -v jq >/dev/null 2>&1 || fail "jq tidak ditemukan di server"
+    local f
+    f=$(mktemp)
+    cat > "$f"
+    [[ -s "$f" ]] || { rm -f "$f"; fail "Konfigurasi cloud storage kosong"; }
     S3_ENDPOINT=$(jq -r '.endpoint // empty' "$f")
     S3_REGION=$(jq -r '.region // empty' "$f")
     S3_BUCKET=$(jq -r '.bucket // empty' "$f")
     S3_PREFIX=$(jq -r '.prefix // empty' "$f")
     S3_ACCESS_KEY=$(jq -r '.access_key // empty' "$f")
     S3_SECRET_KEY=$(jq -r '.secret_key // empty' "$f")
+    rm -f "$f"
     [[ -n "$S3_BUCKET" ]] || fail "Bucket belum dikonfigurasi"
     [[ "$S3_BUCKET" =~ ^[a-zA-Z0-9._-]{1,255}$ ]] || fail "Nama bucket tidak valid"
     [[ -n "$S3_ACCESS_KEY" && -n "$S3_SECRET_KEY" ]] || fail "Access key/secret key belum dikonfigurasi"
@@ -3260,39 +3277,38 @@ s3_load_config() {
     [[ "$S3_REGION" =~ ^[a-z0-9-]{1,64}$ ]] || fail "Region tidak valid: ${S3_REGION}"
 }
 
-# aws s3 cp <src> s3://bucket/<key>, run as the 'panel' user (owner of the
-# backup files - never root). The two checksum settings switch off AWS CLI
+# aws s3 <args...> as 'panel'. The two checksum settings switch off AWS CLI
 # v2's newer default integrity headers, which S3-compatible services such
 # as Backblaze B2 reject; plain AWS S3 works the same either way.
-s3_cp_as_panel() {
-    local src="$1" key="$2" out
+s3_aws_as_panel() {
+    local what="$1"; shift
+    local out
     command -v aws >/dev/null 2>&1 || fail "AWS CLI tidak ditemukan di server - jalankan ulang 'sudo bash update.sh'"
-    local -a args=(s3 cp "$src" "s3://${S3_BUCKET}/${key}" --only-show-errors --region "$S3_REGION")
+    local -a args=(s3 "$@" --only-show-errors --region "$S3_REGION")
     [[ -n "$S3_ENDPOINT" ]] && args+=(--endpoint-url "$S3_ENDPOINT")
     if ! out=$(run_as_user panel env \
         AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
         AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required \
         AWS_EC2_METADATA_DISABLED=true AWS_PAGER="" \
         aws "${args[@]}" 2>&1); then
-        fail "Upload S3 gagal: ${out:-tanpa pesan dari aws} (bucket ${S3_BUCKET}, region ${S3_REGION}${S3_ENDPOINT:+, endpoint ${S3_ENDPOINT}})"
+        fail "${what} gagal: ${out:-tanpa pesan dari aws} (bucket ${S3_BUCKET}, region ${S3_REGION}${S3_ENDPOINT:+, endpoint ${S3_ENDPOINT}})"
     fi
 }
 
-op_backup_upload_s3() {
-    local filename="$1"
+# Path of an existing local backup file by bare filename.
+backup_local_file() {
+    local filename="$1" p
     require_match "$filename" '^[a-zA-Z0-9._-]{1,255}$' "filename"
-    local local_path
-    local_path=$(require_path_within "${BACKUP_BASE}/${filename}" "$BACKUP_BASE")
+    p=$(require_path_within "${BACKUP_BASE}/${filename}" "$BACKUP_BASE")
+    printf '%s' "$p"
+}
+
+op_backup_upload_s3() {
+    local filename="$1" local_path
+    local_path=$(backup_local_file "$filename")
     [[ -f "$local_path" ]] || fail "Berkas backup tidak ditemukan: ${filename}"
-
-    local tmp
-    tmp=$(mktemp)
-    cat > "$tmp"
-    [[ -s "$tmp" ]] || { rm -f "$tmp"; fail "Konfigurasi cloud storage kosong"; }
-    s3_load_config "$tmp"
-    rm -f "$tmp"
-
-    s3_cp_as_panel "$local_path" "${S3_PREFIX}${filename}"
+    s3_load_config
+    s3_aws_as_panel "Upload S3" cp "$local_path" "s3://${S3_BUCKET}/${S3_PREFIX}${filename}"
     echo "OK: ${filename} diunggah ke s3://${S3_BUCKET}/${S3_PREFIX}${filename}"
 }
 
@@ -3300,60 +3316,68 @@ op_backup_upload_s3() {
 # (<prefix>.yuuka-panel-test.txt, overwritten on every test) - proves the
 # key can actually WRITE to the bucket, not just list it.
 op_backup_test_s3() {
-    local tmp
-    tmp=$(mktemp)
-    cat > "$tmp"
-    [[ -s "$tmp" ]] || { rm -f "$tmp"; fail "Konfigurasi cloud storage kosong"; }
-    s3_load_config "$tmp"
-    rm -f "$tmp"
-
-    local marker
+    s3_load_config
+    local marker rc=0
     marker=$(run_as_user panel mktemp) || fail "Gagal membuat file tes"
     printf 'Yuuka Panel - tes koneksi backup %s\n' "$(date -Iseconds)" | run_as_user panel tee "$marker" >/dev/null
-    local rc=0
-    ( s3_cp_as_panel "$marker" "${S3_PREFIX}.yuuka-panel-test.txt" ) || rc=$?
+    ( s3_aws_as_panel "Upload S3" cp "$marker" "s3://${S3_BUCKET}/${S3_PREFIX}.yuuka-panel-test.txt" ) || rc=$?
     run_as_user panel rm -f -- "$marker"
     (( rc == 0 )) || exit "$rc"
     echo "OK: tes berhasil - s3://${S3_BUCKET}/${S3_PREFIX}.yuuka-panel-test.txt (region ${S3_REGION})"
 }
 
-# Mirrors an already-completed local backup to Google Drive via rclone.
-# Google's OAuth model has no equivalent of a static API key, so the
-# token here was obtained OUTSIDE this panel entirely (admin ran `rclone
-# authorize "drive"` on their own machine, completed Google's consent
-# screen, pasted the resulting JSON token into Settings > Backup) - this
-# op only ever CONSUMES that token, never performs the OAuth dance
-# itself. A fresh, ephemeral rclone config file is built per call from
-# the JSON on stdin and removed immediately after use - nothing
-# rclone-related is left persisted outside the `settings` table (which
-# already encrypts the token at rest, see CloudBackupService).
-op_backup_upload_gdrive() {
-    local filename="$1"
-    require_match "$filename" '^[a-zA-Z0-9._-]{1,255}$' "filename"
-    local local_path
-    local_path=$(require_path_within "${BACKUP_BASE}/${filename}" "$BACKUP_BASE")
-    [[ -f "$local_path" ]] || fail "Berkas backup tidak ditemukan: ${filename}"
+# Fetch a backup that only lives in the cloud back into storage/backups
+# (restore / download). Never overwrites an existing local file.
+op_backup_download_s3() {
+    local filename="$1" key="$2" local_path
+    local_path=$(backup_local_file "$filename")
+    require_cloud_key "$key"
+    [[ -e "$local_path" || -L "$local_path" ]] && fail "Berkas lokal sudah ada: ${filename}"
+    s3_load_config
+    local tmp
+    tmp=$(run_as_user panel mktemp -p "$BACKUP_BASE" ".download.XXXXXX") || fail "Gagal membuat file sementara"
+    if ! ( s3_aws_as_panel "Download S3" cp "s3://${S3_BUCKET}/${key}" "$tmp" ); then
+        run_as_user panel rm -f -- "$tmp"
+        exit 1
+    fi
+    run_as_user panel chmod 640 -- "$tmp"
+    run_as_user panel mv -n -T -- "$tmp" "$local_path" || true
+    run_as_user panel rm -f -- "$tmp"
+    [[ -f "$local_path" ]] || fail "Gagal menyimpan hasil download: ${filename}"
+    echo "OK: ${key} diunduh ke ${filename}"
+}
 
+op_backup_delete_s3() {
+    local key="$1"
+    require_cloud_key "$key"
+    s3_load_config
+    s3_aws_as_panel "Hapus S3" rm "s3://${S3_BUCKET}/${key}"
+    echo "OK: s3://${S3_BUCKET}/${key} dihapus"
+}
+
+# Builds a per-call rclone config (owned by panel, 600) from the Drive JSON
+# on stdin; path in GDRIVE_CONF. Values with a newline are refused - they
+# would inject extra keys into the config file.
+gdrive_load_config() {
     command -v rclone >/dev/null 2>&1 || fail "rclone tidak ditemukan di server - jalankan ulang 'sudo bash update.sh'"
     command -v jq >/dev/null 2>&1 || fail "jq tidak ditemukan di server"
-
-    local tmp
-    tmp=$(mktemp)
-    cat > "$tmp"
-    [[ -s "$tmp" ]] || { rm -f "$tmp"; fail "Konfigurasi Google Drive kosong"; }
-
-    local token client_id client_secret folder_id prefix
-    token=$(jq -r '.token // empty' "$tmp")
-    client_id=$(jq -r '.client_id // empty' "$tmp")
-    client_secret=$(jq -r '.client_secret // empty' "$tmp")
-    folder_id=$(jq -r '.folder_id // empty' "$tmp")
-    prefix=$(jq -r '.prefix // empty' "$tmp")
-    rm -f "$tmp"
-
+    local f
+    f=$(mktemp)
+    cat > "$f"
+    [[ -s "$f" ]] || { rm -f "$f"; fail "Konfigurasi Google Drive kosong"; }
+    local token client_id client_secret folder_id v
+    token=$(jq -r '.token // empty' "$f")
+    client_id=$(jq -r '.client_id // empty' "$f")
+    client_secret=$(jq -r '.client_secret // empty' "$f")
+    folder_id=$(jq -r '.folder_id // empty' "$f")
+    GDRIVE_PREFIX=$(jq -r '.prefix // empty' "$f")
+    rm -f "$f"
     [[ -n "$token" ]] || fail "Token Google Drive belum dikonfigurasi"
-
-    local rclone_conf
-    rclone_conf=$(mktemp)
+    for v in "$token" "$client_id" "$client_secret" "$folder_id" "$GDRIVE_PREFIX"; do
+        [[ "$v" != *$'\n'* && "$v" != *$'\r'* ]] || fail "Konfigurasi Google Drive tidak valid (mengandung baris baru)"
+    done
+    GDRIVE_CONF=$(mktemp)
+    chmod 600 "$GDRIVE_CONF"
     {
         echo "[gdrive]"
         echo "type = drive"
@@ -3361,25 +3385,57 @@ op_backup_upload_gdrive() {
         [[ -n "$client_id" ]] && echo "client_id = ${client_id}"
         [[ -n "$client_secret" ]] && echo "client_secret = ${client_secret}"
         [[ -n "$folder_id" ]] && echo "root_folder_id = ${folder_id}"
-        # Restricts rclone to files IT creates/opens, never a blanket
-        # read/write grant over the admin's entire Drive - matches the
-        # principle of least privilege certbot/AWS credentials elsewhere
-        # in this file already follow.
+        # Only files rclone itself created/opened, never the whole Drive.
         echo "scope = drive.file"
-    } > "$rclone_conf"
-    chmod 600 "$rclone_conf"
-    # rclone runs as 'panel' (owner of the backup files), never root; it
-    # may rewrite the config when it refreshes the token, hence the chown.
-    chown panel:panel "$rclone_conf"
+    } > "$GDRIVE_CONF"
+    # rclone may rewrite the config when it refreshes the token.
+    chown panel:panel "$GDRIVE_CONF"
+}
 
-    local err
-    if err=$(run_as_user panel rclone --config "$rclone_conf" copyto "$local_path" "gdrive:${prefix}${filename}" 2>&1); then
-        rm -f "$rclone_conf"
-        echo "OK: ${filename} diunggah ke Google Drive (${prefix}${filename})"
-    else
-        rm -f "$rclone_conf"
-        fail "Upload ke Google Drive gagal: ${err}"
+rclone_as_panel() {
+    local what="$1"; shift
+    local err rc=0
+    err=$(run_as_user panel rclone --config "$GDRIVE_CONF" "$@" 2>&1) || rc=$?
+    rm -f "$GDRIVE_CONF"
+    (( rc == 0 )) || fail "${what} Google Drive gagal: ${err}"
+}
+
+op_backup_upload_gdrive() {
+    local filename="$1" local_path
+    local_path=$(backup_local_file "$filename")
+    [[ -f "$local_path" ]] || fail "Berkas backup tidak ditemukan: ${filename}"
+    gdrive_load_config
+    rclone_as_panel "Upload ke" copyto "$local_path" "gdrive:${GDRIVE_PREFIX}${filename}"
+    echo "OK: ${filename} diunggah ke Google Drive (${GDRIVE_PREFIX}${filename})"
+}
+
+op_backup_download_gdrive() {
+    local filename="$1" remote="$2" local_path
+    local_path=$(backup_local_file "$filename")
+    require_cloud_key "$remote"
+    [[ -e "$local_path" || -L "$local_path" ]] && fail "Berkas lokal sudah ada: ${filename}"
+    gdrive_load_config
+    local tmp rc=0
+    tmp=$(run_as_user panel mktemp -p "$BACKUP_BASE" ".download.XXXXXX") || { rm -f "$GDRIVE_CONF"; fail "Gagal membuat file sementara"; }
+    ( rclone_as_panel "Download dari" copyto "gdrive:${remote}" "$tmp" ) || rc=$?
+    rm -f "$GDRIVE_CONF"
+    if (( rc != 0 )); then
+        run_as_user panel rm -f -- "$tmp"
+        exit "$rc"
     fi
+    run_as_user panel chmod 640 -- "$tmp"
+    run_as_user panel mv -n -T -- "$tmp" "$local_path" || true
+    run_as_user panel rm -f -- "$tmp"
+    [[ -f "$local_path" ]] || fail "Gagal menyimpan hasil download: ${filename}"
+    echo "OK: ${remote} diunduh dari Google Drive ke ${filename}"
+}
+
+op_backup_delete_gdrive() {
+    local remote="$1"
+    require_cloud_key "$remote"
+    gdrive_load_config
+    rclone_as_panel "Hapus file" deletefile "gdrive:${remote}"
+    echo "OK: ${remote} dihapus dari Google Drive"
 }
 
 # ---------------------------------------------------------------------------
@@ -3861,6 +3917,10 @@ case "$SUBCOMMAND" in
     backup-tar-website)    op_backup_tar_website "$@" ;;
     backup-tar-nodeapp)    op_backup_tar_nodeapp "$@" ;;
     backup-test-s3)        op_backup_test_s3 "$@" ;;
+    backup-download-s3)    op_backup_download_s3 "$@" ;;
+    backup-delete-s3)      op_backup_delete_s3 "$@" ;;
+    backup-download-gdrive) op_backup_download_gdrive "$@" ;;
+    backup-delete-gdrive)  op_backup_delete_gdrive "$@" ;;
     backup-upload-s3)      op_backup_upload_s3 "$@" ;;
     backup-upload-gdrive)  op_backup_upload_gdrive "$@" ;;
     restore-tar-website)   op_restore_tar_website "$@" ;;

@@ -43,6 +43,7 @@ final class Executor
         'files-trash-list', 'files-trash-restore', 'files-trash-delete', 'files-trash-empty',
         'backup-tar-website', 'backup-tar-nodeapp', 'restore-tar-website', 'restore-tar-nodeapp',
         'backup-upload-s3', 'backup-upload-gdrive', 'backup-test-s3',
+        'backup-download-s3', 'backup-delete-s3', 'backup-download-gdrive', 'backup-delete-gdrive',
         'cron-write', 'cron-delete', 'terminal-runtime-map',
         'log-tail', 'log-clear', 'log-traffic-daily',
         'panel-basicauth-set', 'panel-security-entrance-set',

@@ -15,17 +15,13 @@ if ($site === null) {
 }
 
 if (($_GET['download'] ?? '') !== '') {
-    $path = BackupService::downloadPath((int) $_GET['download']);
-    if ($path === null) {
-        flash('error', 'File backup tidak ditemukan.');
+    // Backups moved to the cloud are fetched back for the download.
+    try {
+        BackupService::streamDownload((int) $_GET['download'], $user['id']);
+    } catch (RuntimeException $e) {
+        flash('error', $e->getMessage());
         redirect('/website_backup?id=' . $id . $embedSuffix);
     }
-    ActivityLog::record($user['id'], 'backup.download', 'Download backup: ' . basename($path));
-    header('Content-Type: application/octet-stream');
-    header('Content-Disposition: attachment; filename="' . basename($path) . '"');
-    header('Content-Length: ' . filesize($path));
-    readfile($path);
-    exit;
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -111,6 +107,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
           <td>
             <?php $badgeClass = $b['status'] === 'completed' ? 'success' : ($b['status'] === 'failed' ? 'danger' : 'warning'); ?>
             <span class="badge text-bg-<?= $badgeClass ?>"><?= e($b['status']) ?></span>
+            <?= BackupService::locationBadges($b) ?>
           </td>
           <td class="small text-muted"><?= e($b['created_at']) ?></td>
           <td class="text-end">

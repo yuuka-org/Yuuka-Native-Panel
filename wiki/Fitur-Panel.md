@@ -912,6 +912,23 @@ AES-256-GCM lewat `EnvService::encrypt()`.
 - **Status upload terakhir** (berhasil/gagal beserta pesan error dari
   provider) tampil di atas tiap kartu Cloud Storage. Sebelumnya kegagalan
   upload otomatis hanya tercatat di `storage/logs/backup-cloud-upload.log`.
+- **Pindahkan ke cloud** (kartu *Penyimpanan Backup*, setting
+  `backup_cloud_delete_local`, default aktif): setelah backup terkonfirmasi
+  berhasil diunggah ke **semua** target cloud yang aktif, salinan lokal di
+  `storage/backups` dihapus.
+  - Restore dan download tetap bisa: file diambil dulu dari cloud
+    (`backup-download-s3` / `backup-download-gdrive`), lalu dihapus lagi
+    setelah selesai.
+  - Menghapus backup di panel juga menghapus salinannya di cloud
+    (`backup-delete-*`). Kalau penghapusan di cloud gagal, baris backup
+    tetap ada supaya bisa dicoba lagi.
+  - Tombol **Pindahkan semua ke Cloud** mengunggah backup lokal yang belum
+    ada di cloud, lalu menghapus salinan lokalnya.
+  - Kolom **Lokasi** di riwayat: `Lokal`, `S3`, `GDrive`, atau `Hilang`.
+  - Backblaze B2 dengan lifecycle "Keep all versions": menghapus lewat API
+    S3 hanya menyembunyikan file, versi lamanya tetap tersimpan dan
+    ditagih. Pakai lifecycle "Keep only the last version" agar ruang
+    benar-benar kosong.
 - **Upload backup lama**: upload otomatis hanya berlaku untuk backup baru.
   Backup yang dibuat sebelum cloud diaktifkan, atau yang upload-nya gagal,
   bisa diunggah lewat tombol awan di tabel riwayat (`cloud_upload`).

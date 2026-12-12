@@ -193,6 +193,7 @@ final class CloudBackupService
         if (self::isGdriveConfigured()) {
             self::uploadToGdrive($backupId, $filename);
         }
+        self::maybeDeleteLocal($backupId);
     }
 
     /**
@@ -234,10 +235,164 @@ final class CloudBackupService
             }
         }
         ActivityLog::record($userId, 'backup.cloud_upload', "Upload manual {$filename}: " . ($done === [] ? 'gagal' : implode(', ', $done)));
+        self::maybeDeleteLocal($backupId);
         if ($errors !== []) {
             throw new RuntimeException(($done !== [] ? 'Berhasil ke ' . implode(', ', $done) . ', tapi gagal - ' : 'Upload gagal - ') . implode(' | ', $errors));
         }
         return $done;
+    }
+
+    /**
+     * "Pindahkan ke cloud": once a backup is safely in EVERY active cloud
+     * target, the local copy is removed (restore/download fetch it back on
+     * demand). On by default; Settings > Backup can switch it off.
+     */
+    public static function deleteLocalEnabled(): bool
+    {
+        return SettingsService::get('backup_cloud_delete_local', '1') === '1';
+    }
+
+    public static function saveStoragePolicy(bool $deleteLocal, ?int $userId): void
+    {
+        SettingsService::set('backup_cloud_delete_local', $deleteLocal ? '1' : '0');
+        ActivityLog::record($userId, 'backup.cloud_config', 'Kebijakan salinan lokal backup: ' . ($deleteLocal ? 'hapus setelah diunggah' : 'simpan'));
+    }
+
+    /** True when the backup has a copy in a cloud target the panel can still reach. */
+    public static function isInCloud(array $backup): bool
+    {
+        return (!empty($backup['cloud_uploaded']) && (string) ($backup['cloud_path'] ?? '') !== '' && self::s3Usable())
+            || (!empty($backup['cloud_uploaded_gdrive']) && (string) ($backup['cloud_path_gdrive'] ?? '') !== '' && self::gdriveUsable());
+    }
+
+    /** Downloads a cloud-only backup back to its local path (S3 first, then Google Drive). */
+    public static function fetchToLocal(array $backup): void
+    {
+        $filename = basename((string) $backup['file_path']);
+        $errors = [];
+        if (!empty($backup['cloud_uploaded']) && (string) ($backup['cloud_path'] ?? '') !== '' && self::s3Usable()) {
+            $r = Executor::run('backup-download-s3', [$filename, (string) $backup['cloud_path']], self::s3Payload(self::s3Config()), 1800);
+            if ($r['ok']) {
+                return;
+            }
+            $errors[] = 'S3: ' . $r['output'] . self::s3Hint($r['output']);
+        }
+        if (!empty($backup['cloud_uploaded_gdrive']) && (string) ($backup['cloud_path_gdrive'] ?? '') !== '' && self::gdriveUsable()) {
+            $r = Executor::run('backup-download-gdrive', [$filename, (string) $backup['cloud_path_gdrive']], self::gdrivePayload(self::gdriveConfig()), 1800);
+            if ($r['ok']) {
+                return;
+            }
+            $errors[] = 'Google Drive: ' . $r['output'];
+        }
+        throw new RuntimeException('Gagal mengambil backup dari Cloud Storage - ' . ($errors !== [] ? implode(' | ', $errors) : 'tidak ada target cloud yang bisa dipakai'));
+    }
+
+    /** Removes the backup's cloud copies; throws (row is kept) when a reachable target refuses. */
+    public static function deleteFromCloud(array $backup): void
+    {
+        if (!empty($backup['cloud_uploaded']) && (string) ($backup['cloud_path'] ?? '') !== '' && self::s3Usable()) {
+            $r = Executor::run('backup-delete-s3', [(string) $backup['cloud_path']], self::s3Payload(self::s3Config()), 120);
+            if (!$r['ok']) {
+                throw new RuntimeException('Gagal menghapus backup di S3 (backup tidak dihapus): ' . $r['output'] . self::s3Hint($r['output']));
+            }
+        }
+        if (!empty($backup['cloud_uploaded_gdrive']) && (string) ($backup['cloud_path_gdrive'] ?? '') !== '' && self::gdriveUsable()) {
+            $r = Executor::run('backup-delete-gdrive', [(string) $backup['cloud_path_gdrive']], self::gdrivePayload(self::gdriveConfig()), 120);
+            if (!$r['ok']) {
+                throw new RuntimeException('Gagal menghapus backup di Google Drive (backup tidak dihapus): ' . $r['output']);
+            }
+        }
+    }
+
+    /**
+     * Uploads every local backup that is missing from an active target and,
+     * with the delete-local policy on, removes the local copies afterwards.
+     *
+     * @return array{moved:int,uploaded:int,failed:array<int,string>}
+     */
+    public static function moveAllToCloud(?int $userId): array
+    {
+        if (!self::isS3Configured() && !self::isGdriveConfigured()) {
+            throw new RuntimeException('Belum ada Cloud Storage yang aktif dan lengkap');
+        }
+        @set_time_limit(0);
+        $out = ['moved' => 0, 'uploaded' => 0, 'failed' => []];
+        foreach (BackupService::listBackups() as $b) {
+            if ($b['status'] !== 'completed' || !BackupService::hasLocalCopy($b)) {
+                continue;
+            }
+            $filename = basename((string) $b['file_path']);
+            if (self::isS3Configured() && empty($b['cloud_uploaded'])) {
+                $r = self::uploadToS3((int) $b['id'], $filename);
+                if ($r['ok']) {
+                    $out['uploaded']++;
+                } else {
+                    $out['failed'][] = $filename . ' (S3)';
+                }
+            }
+            if (self::isGdriveConfigured() && empty($b['cloud_uploaded_gdrive'])) {
+                $r = self::uploadToGdrive((int) $b['id'], $filename);
+                if ($r['ok']) {
+                    $out['uploaded']++;
+                } else {
+                    $out['failed'][] = $filename . ' (Google Drive)';
+                }
+            }
+            if (self::maybeDeleteLocal((int) $b['id'])) {
+                $out['moved']++;
+            }
+        }
+        ActivityLog::record($userId, 'backup.cloud_upload', "Pindahkan ke cloud: {$out['uploaded']} diunggah, {$out['moved']} salinan lokal dihapus, " . count($out['failed']) . ' gagal');
+        return $out;
+    }
+
+    /** Deletes the local file once every active target holds the backup. */
+    private static function maybeDeleteLocal(int $backupId): bool
+    {
+        if (!self::deleteLocalEnabled()) {
+            return false;
+        }
+        $s3 = self::isS3Configured();
+        $gd = self::isGdriveConfigured();
+        if (!$s3 && !$gd) {
+            return false;
+        }
+        $b = BackupService::find($backupId);
+        if ($b === null || !BackupService::hasLocalCopy($b)) {
+            return false;
+        }
+        if (($s3 && empty($b['cloud_uploaded'])) || ($gd && empty($b['cloud_uploaded_gdrive']))) {
+            return false;
+        }
+        return @unlink((string) $b['file_path']);
+    }
+
+    private static function s3Usable(): bool
+    {
+        $c = self::s3Config();
+        return $c['bucket'] !== '' && $c['access_key'] !== '' && $c['secret_key'] !== '';
+    }
+
+    private static function gdriveUsable(): bool
+    {
+        return self::gdriveConfig()['token'] !== '';
+    }
+
+    private static function gdrivePayload(array $config): string
+    {
+        // rclone needs the token on ONE line - a pretty-printed paste is compacted.
+        $token = $config['token'];
+        $decoded = json_decode($token, true);
+        if (is_array($decoded)) {
+            $token = (string) json_encode($decoded, JSON_UNESCAPED_SLASHES);
+        }
+        return (string) json_encode([
+            'token' => $token,
+            'client_id' => $config['client_id'],
+            'client_secret' => $config['client_secret'],
+            'folder_id' => $config['folder_id'],
+            'prefix' => $config['path_prefix'],
+        ]);
     }
 
     /** Uploads a small marker object with the saved S3 settings; throws with the provider's error. */
@@ -360,14 +515,7 @@ final class CloudBackupService
     private static function uploadToGdrive(int $backupId, string $filename): array
     {
         $config = self::gdriveConfig();
-        $payload = json_encode([
-            'token' => $config['token'],
-            'client_id' => $config['client_id'],
-            'client_secret' => $config['client_secret'],
-            'folder_id' => $config['folder_id'],
-            'prefix' => $config['path_prefix'],
-        ]);
-
+        $payload = self::gdrivePayload($config);
         $result = Executor::run('backup-upload-gdrive', [$filename], $payload, 1800);
         if ($result['ok']) {
             $remotePath = $config['path_prefix'] . $filename;
