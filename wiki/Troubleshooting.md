@@ -363,6 +363,29 @@ untuk dapat fix ini; server yang masih pakai kode lama akan terus kena
 error ini setiap kali deploy app dengan versi Node selain versi
 default.
 
+## Start aplikasi Node.js: `[PM2][ERROR] Script not found: /home/nodeapps/<nama>`
+
+Status aplikasi `unknown`, lalu tombol Start memunculkan error ini.
+
+**Penyebab:** proses itu tidak terdaftar di PM2. Misalnya daemon PM2
+restart tanpa daftar yang tersimpan (`pm2 save`), atau deploy sebelumnya
+gagal. `pm2 start <nama>` untuk nama yang tidak dikenal PM2 menganggap nama
+itu sebagai **path script** relatif ke `/home/nodeapps`.
+
+**Perbaikan (otomatis):**
+
+- Start, Restart, atau Reload pada aplikasi yang belum terdaftar sekarang
+  menjalankan deploy ulang dari database. Ecosystem ditulis ulang, lalu app
+  beserta worker-nya didaftarkan dengan versi Node.js aplikasi itu.
+- Stop pada aplikasi yang tidak terdaftar dianggap sudah berhenti, sehingga
+  update 9Router tidak lagi gagal di langkah itu.
+- `panel-exec.sh pm2-start|pm2-restart|pm2-reload` menolak nama yang tidak
+  terdaftar (`PM2_NOT_REGISTERED`) dan tidak pernah lagi meneruskannya ke
+  PM2 sebagai path.
+
+Kalau deploy ulang itu sendiri gagal, pesan error-nya ditampilkan (misalnya
+script belum ada di folder aplikasi).
+
 ## SSH tersambung lalu `connection reset by peer` setelah update panel
 
 **Gejala**: koneksi TCP ke port SSH berhasil, klien menampilkan "Starting

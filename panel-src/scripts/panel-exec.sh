@@ -836,8 +836,22 @@ process.stdout.write(JSON.stringify(out));
 ECOSYSTEM_READ_JS
 }
 
+# True if a process with exactly this name is registered in PM2. `pm2 start
+# <name>` on a name PM2 doesn't know treats it as a SCRIPT PATH relative to
+# the cwd ("Script not found: /home/nodeapps/<name>"), so start/restart/
+# reload refuse instead and the panel redeploys from the ecosystem file.
+pm2_has_process() {
+    local app="$1"
+    as_nodeapps "pm2 jlist 2>/dev/null | node -e 'let s=\`\`; process.stdin.on(\`data\`, d => s += d).on(\`end\`, () => { let l = []; try { const i = s.search(/^\[[{\]]/m); l = JSON.parse(s.slice(i < 0 ? 0 : i)); } catch (e) {} process.exit(l.some(p => p && p.name === process.argv[1]) ? 0 : 1); })' '${app}'"
+}
+
+require_pm2_process() {
+    pm2_has_process "$1" || fail "PM2_NOT_REGISTERED: proses '$1' belum terdaftar di PM2"
+}
+
 op_pm2_start() {
     local app="$1"; require_match "$app" "$RE_APPNAME" "appname"
+    require_pm2_process "$app"
     rotate_pm2_log "$app"
     as_nodeapps "pm2 start '${app}'"
     as_nodeapps "pm2 save"
@@ -851,12 +865,14 @@ op_pm2_stop() {
 
 op_pm2_restart() {
     local app="$1"; require_match "$app" "$RE_APPNAME" "appname"
+    require_pm2_process "$app"
     rotate_pm2_log "$app"
     as_nodeapps "pm2 restart '${app}'"
 }
 
 op_pm2_reload() {
     local app="$1"; require_match "$app" "$RE_APPNAME" "appname"
+    require_pm2_process "$app"
     rotate_pm2_log "$app"
     as_nodeapps "pm2 reload '${app}'"
 }

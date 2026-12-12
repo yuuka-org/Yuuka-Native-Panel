@@ -602,6 +602,32 @@ final class NodeService
             default => throw new InvalidArgumentException('Aksi tidak dikenal'),
         };
 
+        // Not registered in PM2 at all (PM2 daemon restarted without a saved
+        // list, a failed earlier deploy, ...): `pm2 start <name>` would
+        // treat the name as a script path ("Script not found:
+        // /home/nodeapps/<name>"). Deploy from the database instead - it
+        // writes ecosystem.config.cjs and registers the app + its workers
+        // with the app's own Node.js version.
+        $registered = in_array($action, ['start', 'restart', 'reload', 'stop'], true) ? nodejs_pm2_status_map() : null;
+        if ($action === 'stop' && $registered !== null && !isset($registered[$app['pm2_name']])) {
+            // Nothing running under that name - already stopped.
+            return;
+        }
+        if ($registered !== null && $action !== 'stop') {
+            if (!isset($registered[$app['pm2_name']])) {
+                try {
+                    self::applyEnv($id);
+                } catch (RuntimeException $e) {
+                    throw new RuntimeException(
+                        "Gagal {$action} aplikasi: proses belum terdaftar di PM2 dan deploy ulang gagal - "
+                        . preg_replace('/^Gagal menerapkan environment variable: /', '', $e->getMessage())
+                    );
+                }
+                ActivityLog::record($userId, "nodejs.{$action}", "Aplikasi {$app['app_name']}: {$action} (didaftarkan ulang ke PM2)");
+                return;
+            }
+        }
+
         $result = $run($app['pm2_name']);
         if (!$result['ok']) {
             throw new RuntimeException("Gagal {$action} aplikasi: " . $result['output']);
