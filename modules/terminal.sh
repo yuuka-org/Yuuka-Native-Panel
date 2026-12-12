@@ -477,6 +477,13 @@ module_terminal_systemd_unit() {
     bwrap_bin=$(command -v bwrap)
     ttyd_bin=$(command -v ttyd)
 
+    # GIT_CONFIG_*: inside the sandbox every repo is owned by www-data or
+    # nodeapps (shown as uid 65534 in the user namespace), so git refuses
+    # them as "dubious ownership", and HOME (/var/www, owned by root) has no
+    # writable ~/.gitconfig. safe.directory='*' only covers what the sandbox
+    # can see (/var/www, /home/nodeapps/apps). It adds no attack surface:
+    # anyone who can plant a malicious .git/config there can also plant code
+    # that the admin runs from this same terminal (npm run, artisan, ...).
     local unit_changed=0
     write_file_if_changed "$unit_file" <<EOF && unit_changed=1
 [Unit]
@@ -498,6 +505,7 @@ ExecStart=${ttyd_bin} -i 127.0.0.1 -p ${TERMINAL_PORT} -b /terminal -W -O -a ${b
     --unshare-all --share-net --die-with-parent \\
     --clearenv --setenv HOME ${TERMINAL_WWW_BASE} --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin --setenv TERM xterm-256color --setenv LANG C.UTF-8 \\
     --setenv NVM_DIR ${TERMINAL_NODEAPPS_HOME}/.nvm --setenv NPM_CONFIG_CACHE /tmp/npm-cache --setenv PM2_HOME ${TERMINAL_PM2_HOME} \\
+    --setenv GIT_CONFIG_COUNT 1 --setenv GIT_CONFIG_KEY_0 safe.directory --setenv GIT_CONFIG_VALUE_0 '*' \\
     bash -c 'if [ -n "\$1" ]; then cd -- "\$1" 2>/dev/null || true; fi; export YP_USER="\$2" YP_HOST="\$3"; if [ -r ${TERMINAL_RCFILE} ]; then exec bash --rcfile ${TERMINAL_RCFILE} -i; fi; [ -s "\$NVM_DIR/nvm.sh" ] && . "\$NVM_DIR/nvm.sh"; exec bash' bash
 Restart=on-failure
 RestartSec=2

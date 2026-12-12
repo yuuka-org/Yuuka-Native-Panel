@@ -771,6 +771,15 @@ Konsekuensinya: siapa pun yang punya akses Terminal bisa mengontrol semua
 proses PM2 (stop/restart/delete), sama seperti lewat menu Node.js Apps.
 Proses tetap berjalan sebagai `nodeapps`, bukan root.
 
+**Git di Terminal**: repo di `/var/www` dan `/home/nodeapps/apps` dimiliki
+`www-data`/`nodeapps`, bukan `panelterm`, sehingga git menolaknya
+(`dubious ownership`). Sandbox Terminal menyetel `safe.directory=*` lewat
+environment (`GIT_CONFIG_COUNT/KEY_0/VALUE_0`) karena `~/.gitconfig` tidak
+bisa ditulis (`HOME=/var/www` milik root). Cakupannya cuma folder yang
+terlihat di sandbox. Identitas commit diset per repo:
+`git config user.name "..."` dan `git config user.email "..."` (tersimpan di
+`.git/config` repo itu).
+
 **Proteksi khusus mode Jelajahi Semua**: hapus dan rename **ditolak** untuk
 entri level-teratas (folder website/app itu sendiri) — mencegah situs
 terhapus lewat File Manager tanpa lewat alur "Hapus Website"/"Hapus

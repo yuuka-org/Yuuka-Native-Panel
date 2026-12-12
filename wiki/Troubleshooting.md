@@ -407,6 +407,19 @@ aplikasi tidak di-restart. Kalau muncul peringatan `Sebagian ACL ... gagal
 diterapkan`, ada file di `/home/nodeapps/.pm2` yang bukan milik `nodeapps`;
 cek dengan `sudo find /home/nodeapps/.pm2 ! -user nodeapps`.
 
+## Terminal: `fatal: detected dubious ownership in repository`
+
+Muncul saat menjalankan `git` di Terminal pada folder website/aplikasi.
+Saran git (`git config --global --add safe.directory ...`) tidak bisa
+dipakai karena `HOME` Terminal (`/var/www`) milik root.
+
+**Penyebab:** repo milik `www-data`/`nodeapps`, sedangkan Terminal berjalan
+sebagai `panelterm`.
+
+**Perbaikan:** `sudo bash update.sh`. Sandbox Terminal kini menyetel
+`safe.directory=*` lewat environment. Sesi Terminal yang terbuka tersambung
+ulang otomatis; setelah itu `git` langsung jalan.
+
 ## SSH tersambung lalu `connection reset by peer` setelah update panel
 
 **Gejala**: koneksi TCP ke port SSH berhasil, klien menampilkan "Starting
