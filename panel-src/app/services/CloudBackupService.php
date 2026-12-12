@@ -31,8 +31,8 @@ final class CloudBackupService
             'endpoint' => SettingsService::get('backup_cloud_endpoint'),
             'region' => SettingsService::get('backup_cloud_region'),
             'bucket' => SettingsService::get('backup_cloud_bucket'),
-            'access_key' => SettingsService::get('backup_cloud_access_key'),
-            'secret_key' => $encSecret === '' ? '' : EnvService::decrypt($encSecret),
+            'access_key' => self::stripKey(SettingsService::get('backup_cloud_access_key')),
+            'secret_key' => $encSecret === '' ? '' : self::stripKey(EnvService::decrypt($encSecret)),
             'path_prefix' => SettingsService::get('backup_cloud_path_prefix', 'backups/'),
         ];
     }
@@ -84,9 +84,9 @@ final class CloudBackupService
         SettingsService::set('backup_cloud_endpoint', trim($endpoint));
         SettingsService::set('backup_cloud_region', trim($region));
         SettingsService::set('backup_cloud_bucket', trim($bucket));
-        SettingsService::set('backup_cloud_access_key', trim($accessKey));
+        SettingsService::set('backup_cloud_access_key', self::stripKey($accessKey));
         if ($secretKey !== null && $secretKey !== '') {
-            SettingsService::set('backup_cloud_secret_key_enc', EnvService::encrypt($secretKey));
+            SettingsService::set('backup_cloud_secret_key_enc', EnvService::encrypt(self::stripKey($secretKey)));
         }
         SettingsService::set('backup_cloud_path_prefix', $pathPrefix);
 
@@ -222,7 +222,7 @@ final class CloudBackupService
             if ($r['ok']) {
                 $done[] = 'S3';
             } else {
-                $errors[] = 'S3: ' . $r['output'];
+                $errors[] = 'S3: ' . $r['output'] . self::s3Hint($r['output']);
             }
         }
         if (self::isGdriveConfigured()) {
@@ -250,7 +250,7 @@ final class CloudBackupService
         $result = Executor::run('backup-test-s3', [], self::s3Payload($config), 60);
         self::recordStatus('s3', $result['ok'], '(tes koneksi)', $result['output']);
         if (!$result['ok']) {
-            throw new RuntimeException('Tes koneksi S3 gagal: ' . $result['output']);
+            throw new RuntimeException('Tes koneksi S3 gagal: ' . $result['output'] . self::s3Hint($result['output']));
         }
         return $result['output'];
     }
@@ -274,13 +274,55 @@ final class CloudBackupService
         ] : null;
     }
 
+    /** Access/secret keys never contain whitespace - copy-paste often adds some. */
+    private static function stripKey(string $key): string
+    {
+        return (string) preg_replace('/\s+/u', '', $key);
+    }
+
+    /**
+     * Plain-language hint for the provider errors admins actually hit. Never
+     * reveals the secret itself - only its length and shape.
+     */
+    public static function s3Hint(string $output): string
+    {
+        $c = self::s3Config();
+        $isB2 = str_contains($c['endpoint'], 'backblazeb2.com');
+        if (str_contains($output, 'SignatureDoesNotMatch')) {
+            $len = strlen($c['secret_key']);
+            $hint = ' -> Secret Key tidak cocok dengan Access Key.';
+            if ($isB2) {
+                $hint .= ' Di Backblaze: Access Key = "keyID", Secret Key = "applicationKey" dari key yang SAMA'
+                    . ' (applicationKey hanya tampil sekali saat key dibuat - kalau sudah tidak ada, buat Application Key baru).'
+                    . ' Secret Key tersimpan: ' . $len . ' karakter'
+                    . ($len !== 31 || !str_starts_with($c['secret_key'], 'K') ? ' - applicationKey B2 biasanya 31 karakter diawali "K", kemungkinan yang ditempel bukan applicationKey.' : '.');
+            }
+            return $hint;
+        }
+        if (str_contains($output, 'InvalidAccessKeyId') || str_contains($output, 'Malformed Access Key')) {
+            return $isB2
+                ? ' -> keyID tidak dikenal Backblaze. Pakai keyID dari Application Key (bukan Bucket ID), dan jangan pakai Master Application Key - B2 tidak mendukung master key untuk API S3.'
+                : ' -> Access Key tidak dikenal.';
+        }
+        if (str_contains($output, 'AccessDenied')) {
+            return ' -> Key tidak punya izin tulis ke bucket ini (cek "Type of Access" Read and Write & bucket yang diizinkan).';
+        }
+        if (str_contains($output, 'NoSuchBucket')) {
+            return ' -> Bucket tidak ditemukan di endpoint/region ini.';
+        }
+        if (str_contains($output, 'RequestTimeTooSkewed')) {
+            return ' -> Jam server tidak sinkron (jalankan: timedatectl set-ntp true).';
+        }
+        return '';
+    }
+
     private static function recordStatus(string $target, bool $ok, string $file, string $message): void
     {
         SettingsService::set("backup_cloud_{$target}_last", (string) json_encode([
             'ok' => $ok,
             'at' => date('Y-m-d H:i:s'),
             'file' => $file,
-            'message' => mb_substr($message, 0, 2000),
+            'message' => mb_substr($ok ? $message : $message . ($target === 's3' ? self::s3Hint($message) : ''), 0, 2000),
         ]));
         if (!$ok) {
             @file_put_contents(LOG_PATH . '/backup-cloud-upload.log', '[' . date('c') . "] GAGAL upload {$target} {$file}: {$message}\n", FILE_APPEND);
