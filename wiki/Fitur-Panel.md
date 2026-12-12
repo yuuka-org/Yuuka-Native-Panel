@@ -895,6 +895,27 @@ otomatis oleh installer/`update.sh`
 Key/Secret Key) disimpan di tabel `settings` — Secret Key terenkripsi
 AES-256-GCM lewat `EnvService::encrypt()`.
 
+- **Backblaze B2**: region untuk tanda tangan request diambil otomatis
+  dari endpoint (`s3.eu-central-003.backblazeb2.com` → `eu-central-003`).
+  Region yang diketik lebih pendek, misalnya `eu-central`, dulu membuat
+  setiap upload ditolak.
+- Header checksum baru AWS CLI v2 dimatikan
+  (`AWS_REQUEST_CHECKSUM_CALCULATION=when_required`). Layanan
+  S3-compatible seperti B2 menolak header itu; AWS S3 asli tidak
+  terpengaruh.
+- `aws` dan `rclone` berjalan sebagai user `panel` (pemilik file backup),
+  bukan root.
+- **Tes Koneksi**: saat konfigurasi disimpan dalam keadaan aktif, dan
+  lewat tombol Tes Koneksi, panel menulis objek kecil
+  `<prefix>.yuuka-panel-test.txt` ke bucket. Cara ini membuktikan key bisa
+  menulis, bukan sekadar membaca.
+- **Status upload terakhir** (berhasil/gagal beserta pesan error dari
+  provider) tampil di atas tiap kartu Cloud Storage. Sebelumnya kegagalan
+  upload otomatis hanya tercatat di `storage/logs/backup-cloud-upload.log`.
+- **Upload backup lama**: upload otomatis hanya berlaku untuk backup baru.
+  Backup yang dibuat sebelum cloud diaktifkan, atau yang upload-nya gagal,
+  bisa diunggah lewat tombol awan di tabel riwayat (`cloud_upload`).
+
 **Google Drive**: berbeda dari S3, Google tidak punya skema API key
 statis — hanya OAuth. Panel TIDAK melakukan alur OAuth-nya sendiri;
 admin menjalankan `rclone authorize "drive"` di komputernya sendiri (yang

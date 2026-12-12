@@ -45,7 +45,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 trim((string) ($_POST['cloud_path_prefix'] ?? '')),
                 $user['id']
             );
-            flash('success', 'Konfigurasi Cloud Storage S3 disimpan.');
+            if (($_POST['cloud_enabled'] ?? '') === '1') {
+                // Langsung dites supaya salah konfigurasi ketahuan sekarang,
+                // bukan diam-diam saat backup berikutnya.
+                try {
+                    CloudBackupService::testS3();
+                    flash('success', 'Konfigurasi Cloud Storage S3 disimpan. Tes koneksi berhasil - file tes .yuuka-panel-test.txt ditulis ke bucket.');
+                } catch (RuntimeException $te) {
+                    flash('warning', 'Konfigurasi disimpan, tapi ' . lcfirst($te->getMessage()));
+                }
+            } else {
+                flash('success', 'Konfigurasi Cloud Storage S3 disimpan.');
+            }
+        } elseif ($action === 'cloud_test') {
+            Rbac::require('backup.manage');
+            CloudBackupService::testS3();
+            flash('success', 'Tes koneksi S3 berhasil - file tes .yuuka-panel-test.txt ditulis ke bucket.');
+        } elseif ($action === 'cloud_upload') {
+            Rbac::require('backup.manage');
+            $done = CloudBackupService::uploadExisting((int) $_POST['id'], $user['id']);
+            flash('success', 'Backup diunggah ke ' . implode(' & ', $done) . '.');
         } elseif ($action === 'gdrive_config_save') {
             Rbac::require('backup.manage');
             CloudBackupService::saveGdriveConfig(
@@ -87,6 +106,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $backups = BackupService::listBackups();
 $cloudConfig = CloudBackupService::s3Config();
+$s3Last = CloudBackupService::lastStatus('s3');
+$gdriveLast = CloudBackupService::lastStatus('gdrive');
+$cloudAnyActive = CloudBackupService::isS3Configured() || CloudBackupService::isGdriveConfigured();
+// Backblaze B2: region yang dipakai untuk tanda tangan diambil dari endpoint.
+$b2Region = preg_match('#^https?://s3\.([a-z0-9-]+)\.backblazeb2\.com/?$#', $cloudConfig['endpoint'], $m) ? $m[1] : '';
 $gdriveConfig = CloudBackupService::gdriveConfig();
 $schedules = BackupScheduleService::listAll();
 $scheduleWebsites = NginxService::listWebsites();
@@ -97,6 +121,21 @@ $activeSettingsTab = 'backup';
 $pageTitle = 'Pengaturan - Backup & Restore';
 include __DIR__ . '/partials/header.php';
 include __DIR__ . '/partials/settings_nav.php';
+
+function settings_backup_last_status(?array $st, string $label): void
+{
+    if ($st === null) {
+        return;
+    }
+    $cls = $st['ok'] ? 'success' : 'danger';
+    $what = $st['ok'] ? 'berhasil' : 'GAGAL';
+    echo '<div class="alert alert-' . $cls . ' small py-2 mb-3"><strong>Upload ' . e($label) . ' terakhir ' . $what . '</strong> - '
+        . e($st['file']) . ' (' . e($st['at']) . ')';
+    if (!$st['ok'] && $st['message'] !== '') {
+        echo '<div class="mt-1 font-monospace" style="white-space:pre-wrap;word-break:break-word;">' . e($st['message']) . '</div>';
+    }
+    echo '</div>';
+}
 
 function settings_backup_format_bytes(int $bytes): string
 {
@@ -122,7 +161,9 @@ function settings_backup_format_bytes(int $bytes): string
     <p class="text-muted small">
       Setiap backup lokal yang berhasil dibuat (manual maupun terjadwal) otomatis diunggah ke sini kalau diaktifkan.
       Backblaze B2 memakai endpoint S3-compatible-nya sendiri (mis. <code>https://s3.us-west-002.backblazeb2.com</code>) - kosongkan Endpoint untuk AWS S3 asli.
+      Backup yang dibuat <strong>sebelum</strong> ini diaktifkan tidak ikut terunggah otomatis - gunakan tombol <i class="bi bi-cloud-upload"></i> di tabel riwayat di bawah.
     </p>
+    <?php settings_backup_last_status($s3Last, 'S3'); ?>
     <form method="post">
       <?= Csrf::field() ?>
       <input type="hidden" name="action" value="cloud_config_save">
@@ -139,6 +180,9 @@ function settings_backup_format_bytes(int $bytes): string
         <div class="col-md-3">
           <label class="form-label">Region</label>
           <input type="text" name="cloud_region" class="form-control" value="<?= e($cloudConfig['region']) ?>" placeholder="us-east-1">
+          <?php if ($b2Region !== '' && $b2Region !== $cloudConfig['region']): ?>
+          <div class="form-text text-warning">Backblaze B2: region yang dipakai otomatis <code><?= e($b2Region) ?></code> (dari endpoint).</div>
+          <?php endif; ?>
         </div>
         <div class="col-md-3">
           <label class="form-label">Bucket</label>
@@ -159,8 +203,15 @@ function settings_backup_format_bytes(int $bytes): string
       </div>
       <?php if (Rbac::can($user['role'], 'backup.manage')): ?>
       <button type="submit" class="btn btn-primary mt-3">Simpan Konfigurasi</button>
+      <?php if ($cloudConfig['bucket'] !== '' && $cloudConfig['secret_key'] !== ''): ?>
+      <button type="submit" form="cloudTestForm" class="btn btn-outline-secondary mt-3 ms-1"><i class="bi bi-plug me-1"></i>Tes Koneksi</button>
+      <?php endif; ?>
       <?php endif; ?>
       </fieldset>
+    </form>
+    <form method="post" id="cloudTestForm" class="d-none">
+      <?= Csrf::field() ?>
+      <input type="hidden" name="action" value="cloud_test">
     </form>
   </div>
 </div>
@@ -171,6 +222,7 @@ function settings_backup_format_bytes(int $bytes): string
     <p class="text-muted small">
       Independen dari S3 di atas - bisa diaktifkan salah satu atau keduanya sekaligus, tiap backup akan diunggah ke semua target yang aktif.
     </p>
+    <?php settings_backup_last_status($gdriveLast, 'Google Drive'); ?>
     <div class="alert alert-info small mb-3">
       <strong>Cara mendapatkan Token:</strong> Google mengharuskan otorisasi lewat browser, jadi tidak bisa cukup API key seperti S3. Di komputer Anda sendiri (yang ada browser):
       <ol class="mb-0 mt-1">
@@ -357,6 +409,14 @@ function toggleScheduleTargetFields() {
           <td class="text-end">
             <a href="/settings_backup?download=<?= (int) $b['id'] ?>" class="btn btn-sm btn-outline-secondary"><i class="bi bi-download"></i></a>
             <?php if (Rbac::can($user['role'], 'backup.manage')): ?>
+            <?php if ($cloudAnyActive && $b['status'] === 'completed'): ?>
+            <form method="post" class="d-inline">
+              <?= Csrf::field() ?>
+              <input type="hidden" name="action" value="cloud_upload">
+              <input type="hidden" name="id" value="<?= (int) $b['id'] ?>">
+              <button class="btn btn-sm btn-outline-info" title="<?= (empty($b['cloud_uploaded']) && empty($b['cloud_uploaded_gdrive'])) ? 'Upload ke Cloud Storage' : 'Upload ulang ke Cloud Storage' ?>"><i class="bi bi-cloud-upload"></i></button>
+            </form>
+            <?php endif; ?>
             <button class="btn btn-sm btn-outline-warning" data-bs-toggle="modal" data-bs-target="#restore<?= (int) $b['id'] ?>"><i class="bi bi-arrow-counterclockwise"></i></button>
             <form method="post" class="d-inline" data-confirm="Hapus file backup ini?">
               <?= Csrf::field() ?>

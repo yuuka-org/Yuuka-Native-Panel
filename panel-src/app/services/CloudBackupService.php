@@ -195,10 +195,101 @@ final class CloudBackupService
         }
     }
 
-    private static function uploadToS3(int $backupId, string $filename): void
+    /**
+     * Manual "Upload ke Cloud" for one existing backup (e.g. made before
+     * the cloud target was enabled, or a failed automatic upload) - unlike
+     * the automatic path this reports every failure back to the caller.
+     *
+     * @return string[] targets that succeeded ('S3', 'Google Drive')
+     */
+    public static function uploadExisting(int $backupId, ?int $userId): array
+    {
+        if (!self::isS3Configured() && !self::isGdriveConfigured()) {
+            throw new RuntimeException('Belum ada Cloud Storage yang aktif dan lengkap - isi & aktifkan konfigurasi S3 atau Google Drive dulu');
+        }
+        $backup = BackupService::find($backupId);
+        if ($backup === null) {
+            throw new InvalidArgumentException('Backup tidak ditemukan');
+        }
+        if ($backup['status'] !== 'completed' || !is_file($backup['file_path'])) {
+            throw new RuntimeException('File backup tidak ada di server (status: ' . $backup['status'] . ')');
+        }
+        $filename = basename($backup['file_path']);
+        $done = [];
+        $errors = [];
+        if (self::isS3Configured()) {
+            $r = self::uploadToS3($backupId, $filename);
+            if ($r['ok']) {
+                $done[] = 'S3';
+            } else {
+                $errors[] = 'S3: ' . $r['output'];
+            }
+        }
+        if (self::isGdriveConfigured()) {
+            $r = self::uploadToGdrive($backupId, $filename);
+            if ($r['ok']) {
+                $done[] = 'Google Drive';
+            } else {
+                $errors[] = 'Google Drive: ' . $r['output'];
+            }
+        }
+        ActivityLog::record($userId, 'backup.cloud_upload', "Upload manual {$filename}: " . ($done === [] ? 'gagal' : implode(', ', $done)));
+        if ($errors !== []) {
+            throw new RuntimeException(($done !== [] ? 'Berhasil ke ' . implode(', ', $done) . ', tapi gagal - ' : 'Upload gagal - ') . implode(' | ', $errors));
+        }
+        return $done;
+    }
+
+    /** Uploads a small marker object with the saved S3 settings; throws with the provider's error. */
+    public static function testS3(): string
     {
         $config = self::s3Config();
-        $payload = json_encode([
+        if ($config['bucket'] === '' || $config['access_key'] === '' || $config['secret_key'] === '') {
+            throw new RuntimeException('Bucket, Access Key dan Secret Key wajib diisi dulu');
+        }
+        $result = Executor::run('backup-test-s3', [], self::s3Payload($config), 60);
+        self::recordStatus('s3', $result['ok'], '(tes koneksi)', $result['output']);
+        if (!$result['ok']) {
+            throw new RuntimeException('Tes koneksi S3 gagal: ' . $result['output']);
+        }
+        return $result['output'];
+    }
+
+    /**
+     * Result of the most recent upload attempt per target (automatic or
+     * manual), shown on Settings > Backup - automatic uploads have no
+     * other place to report a failure to.
+     *
+     * @return array{ok:bool,at:string,file:string,message:string}|null
+     */
+    public static function lastStatus(string $target): ?array
+    {
+        $raw = SettingsService::get("backup_cloud_{$target}_last");
+        $d = $raw === '' ? null : json_decode($raw, true);
+        return is_array($d) ? [
+            'ok' => (bool) ($d['ok'] ?? false),
+            'at' => (string) ($d['at'] ?? ''),
+            'file' => (string) ($d['file'] ?? ''),
+            'message' => (string) ($d['message'] ?? ''),
+        ] : null;
+    }
+
+    private static function recordStatus(string $target, bool $ok, string $file, string $message): void
+    {
+        SettingsService::set("backup_cloud_{$target}_last", (string) json_encode([
+            'ok' => $ok,
+            'at' => date('Y-m-d H:i:s'),
+            'file' => $file,
+            'message' => mb_substr($message, 0, 2000),
+        ]));
+        if (!$ok) {
+            @file_put_contents(LOG_PATH . '/backup-cloud-upload.log', '[' . date('c') . "] GAGAL upload {$target} {$file}: {$message}\n", FILE_APPEND);
+        }
+    }
+
+    private static function s3Payload(array $config): string
+    {
+        return (string) json_encode([
             'endpoint' => $config['endpoint'],
             'region' => $config['region'],
             'bucket' => $config['bucket'],
@@ -206,18 +297,25 @@ final class CloudBackupService
             'access_key' => $config['access_key'],
             'secret_key' => $config['secret_key'],
         ]);
+    }
 
-        $result = Executor::run('backup-upload-s3', [$filename], $payload, 180);
+    /** @return array{ok:bool,output:string} */
+    private static function uploadToS3(int $backupId, string $filename): array
+    {
+        $config = self::s3Config();
+        // Large archives can take a while on a slow uplink.
+        $result = Executor::run('backup-upload-s3', [$filename], self::s3Payload($config), 1800);
         if ($result['ok']) {
             $remotePath = $config['path_prefix'] . $filename;
             Database::app()->prepare('UPDATE backups SET cloud_uploaded = 1, cloud_uploaded_at = NOW(), cloud_path = :p WHERE id = :id')
                 ->execute(['p' => $remotePath, 'id' => $backupId]);
-        } else {
-            @file_put_contents(LOG_PATH . '/backup-cloud-upload.log', '[' . date('c') . "] GAGAL upload S3 {$filename}: {$result['output']}\n", FILE_APPEND);
         }
+        self::recordStatus('s3', $result['ok'], $filename, $result['output']);
+        return ['ok' => $result['ok'], 'output' => $result['output']];
     }
 
-    private static function uploadToGdrive(int $backupId, string $filename): void
+    /** @return array{ok:bool,output:string} */
+    private static function uploadToGdrive(int $backupId, string $filename): array
     {
         $config = self::gdriveConfig();
         $payload = json_encode([
@@ -228,13 +326,13 @@ final class CloudBackupService
             'prefix' => $config['path_prefix'],
         ]);
 
-        $result = Executor::run('backup-upload-gdrive', [$filename], $payload, 180);
+        $result = Executor::run('backup-upload-gdrive', [$filename], $payload, 1800);
         if ($result['ok']) {
             $remotePath = $config['path_prefix'] . $filename;
             Database::app()->prepare('UPDATE backups SET cloud_uploaded_gdrive = 1, cloud_uploaded_gdrive_at = NOW(), cloud_path_gdrive = :p WHERE id = :id')
                 ->execute(['p' => $remotePath, 'id' => $backupId]);
-        } else {
-            @file_put_contents(LOG_PATH . '/backup-cloud-upload.log', '[' . date('c') . "] GAGAL upload Google Drive {$filename}: {$result['output']}\n", FILE_APPEND);
         }
+        self::recordStatus('gdrive', $result['ok'], $filename, $result['output']);
+        return ['ok' => $result['ok'], 'output' => $result['output']];
     }
 }

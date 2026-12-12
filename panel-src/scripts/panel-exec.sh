@@ -3235,6 +3235,49 @@ restore_tar_as() {
 # argv, so they never show up in `ps` output; they're only ever exported
 # as env vars for the single `aws` subprocess call below, not written to
 # disk or logged anywhere.
+# Reads the S3 config JSON (stdin, saved to $1 by the caller) into the
+# S3_* globals. Backblaze B2: the signing region MUST be the one in the
+# endpoint (s3.<region>.backblazeb2.com, e.g. eu-central-003) - a shorter
+# "eu-central" typed in the form made every request fail its signature
+# check, so the region is taken from the endpoint whenever it's a B2 one.
+s3_load_config() {
+    local f="$1"
+    command -v jq >/dev/null 2>&1 || fail "jq tidak ditemukan di server"
+    S3_ENDPOINT=$(jq -r '.endpoint // empty' "$f")
+    S3_REGION=$(jq -r '.region // empty' "$f")
+    S3_BUCKET=$(jq -r '.bucket // empty' "$f")
+    S3_PREFIX=$(jq -r '.prefix // empty' "$f")
+    S3_ACCESS_KEY=$(jq -r '.access_key // empty' "$f")
+    S3_SECRET_KEY=$(jq -r '.secret_key // empty' "$f")
+    [[ -n "$S3_BUCKET" ]] || fail "Bucket belum dikonfigurasi"
+    [[ "$S3_BUCKET" =~ ^[a-zA-Z0-9._-]{1,255}$ ]] || fail "Nama bucket tidak valid"
+    [[ -n "$S3_ACCESS_KEY" && -n "$S3_SECRET_KEY" ]] || fail "Access key/secret key belum dikonfigurasi"
+    [[ -z "$S3_PREFIX" || "$S3_PREFIX" =~ ^[a-zA-Z0-9._/-]{1,200}$ ]] || fail "Path prefix tidak valid"
+    if [[ "$S3_ENDPOINT" =~ ^https?://s3\.([a-z0-9-]+)\.backblazeb2\.com/?$ ]]; then
+        S3_REGION="${BASH_REMATCH[1]}"
+    fi
+    [[ -n "$S3_REGION" ]] || S3_REGION="us-east-1"
+    [[ "$S3_REGION" =~ ^[a-z0-9-]{1,64}$ ]] || fail "Region tidak valid: ${S3_REGION}"
+}
+
+# aws s3 cp <src> s3://bucket/<key>, run as the 'panel' user (owner of the
+# backup files - never root). The two checksum settings switch off AWS CLI
+# v2's newer default integrity headers, which S3-compatible services such
+# as Backblaze B2 reject; plain AWS S3 works the same either way.
+s3_cp_as_panel() {
+    local src="$1" key="$2" out
+    command -v aws >/dev/null 2>&1 || fail "AWS CLI tidak ditemukan di server - jalankan ulang 'sudo bash update.sh'"
+    local -a args=(s3 cp "$src" "s3://${S3_BUCKET}/${key}" --only-show-errors --region "$S3_REGION")
+    [[ -n "$S3_ENDPOINT" ]] && args+=(--endpoint-url "$S3_ENDPOINT")
+    if ! out=$(run_as_user panel env \
+        AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY" \
+        AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required \
+        AWS_EC2_METADATA_DISABLED=true AWS_PAGER="" \
+        aws "${args[@]}" 2>&1); then
+        fail "Upload S3 gagal: ${out:-tanpa pesan dari aws} (bucket ${S3_BUCKET}, region ${S3_REGION}${S3_ENDPOINT:+, endpoint ${S3_ENDPOINT}})"
+    fi
+}
+
 op_backup_upload_s3() {
     local filename="$1"
     require_match "$filename" '^[a-zA-Z0-9._-]{1,255}$' "filename"
@@ -3242,33 +3285,36 @@ op_backup_upload_s3() {
     local_path=$(require_path_within "${BACKUP_BASE}/${filename}" "$BACKUP_BASE")
     [[ -f "$local_path" ]] || fail "Berkas backup tidak ditemukan: ${filename}"
 
-    command -v aws >/dev/null 2>&1 || fail "AWS CLI tidak ditemukan di server - jalankan ulang 'sudo bash update.sh'"
-    command -v jq >/dev/null 2>&1 || fail "jq tidak ditemukan di server"
-
     local tmp
     tmp=$(mktemp)
     cat > "$tmp"
     [[ -s "$tmp" ]] || { rm -f "$tmp"; fail "Konfigurasi cloud storage kosong"; }
-
-    local endpoint region bucket prefix access_key secret_key
-    endpoint=$(jq -r '.endpoint // empty' "$tmp")
-    region=$(jq -r '.region // empty' "$tmp")
-    bucket=$(jq -r '.bucket // empty' "$tmp")
-    prefix=$(jq -r '.prefix // empty' "$tmp")
-    access_key=$(jq -r '.access_key // empty' "$tmp")
-    secret_key=$(jq -r '.secret_key // empty' "$tmp")
+    s3_load_config "$tmp"
     rm -f "$tmp"
 
-    [[ -n "$bucket" ]] || fail "Bucket belum dikonfigurasi"
-    [[ -n "$access_key" && -n "$secret_key" ]] || fail "Access key/secret key belum dikonfigurasi"
+    s3_cp_as_panel "$local_path" "${S3_PREFIX}${filename}"
+    echo "OK: ${filename} diunggah ke s3://${S3_BUCKET}/${S3_PREFIX}${filename}"
+}
 
-    local remote_key="${prefix}${filename}"
-    local -a args=(s3 cp "$local_path" "s3://${bucket}/${remote_key}" --only-show-errors)
-    [[ -n "$region" ]] && args+=(--region "$region")
-    [[ -n "$endpoint" ]] && args+=(--endpoint-url "$endpoint")
+# Connection test from Settings > Backup: writes a tiny marker object
+# (<prefix>.yuuka-panel-test.txt, overwritten on every test) - proves the
+# key can actually WRITE to the bucket, not just list it.
+op_backup_test_s3() {
+    local tmp
+    tmp=$(mktemp)
+    cat > "$tmp"
+    [[ -s "$tmp" ]] || { rm -f "$tmp"; fail "Konfigurasi cloud storage kosong"; }
+    s3_load_config "$tmp"
+    rm -f "$tmp"
 
-    AWS_ACCESS_KEY_ID="$access_key" AWS_SECRET_ACCESS_KEY="$secret_key" aws "${args[@]}"
-    echo "OK: ${filename} diunggah ke s3://${bucket}/${remote_key}"
+    local marker
+    marker=$(run_as_user panel mktemp) || fail "Gagal membuat file tes"
+    printf 'Yuuka Panel - tes koneksi backup %s\n' "$(date -Iseconds)" | run_as_user panel tee "$marker" >/dev/null
+    local rc=0
+    ( s3_cp_as_panel "$marker" "${S3_PREFIX}.yuuka-panel-test.txt" ) || rc=$?
+    run_as_user panel rm -f -- "$marker"
+    (( rc == 0 )) || exit "$rc"
+    echo "OK: tes berhasil - s3://${S3_BUCKET}/${S3_PREFIX}.yuuka-panel-test.txt (region ${S3_REGION})"
 }
 
 # Mirrors an already-completed local backup to Google Drive via rclone.
@@ -3322,14 +3368,16 @@ op_backup_upload_gdrive() {
         echo "scope = drive.file"
     } > "$rclone_conf"
     chmod 600 "$rclone_conf"
+    # rclone runs as 'panel' (owner of the backup files), never root; it
+    # may rewrite the config when it refreshes the token, hence the chown.
+    chown panel:panel "$rclone_conf"
 
-    if rclone --config "$rclone_conf" copyto "$local_path" "gdrive:${prefix}${filename}" 2>/tmp/rclone-err.$$; then
-        rm -f "$rclone_conf" "/tmp/rclone-err.$$"
+    local err
+    if err=$(run_as_user panel rclone --config "$rclone_conf" copyto "$local_path" "gdrive:${prefix}${filename}" 2>&1); then
+        rm -f "$rclone_conf"
         echo "OK: ${filename} diunggah ke Google Drive (${prefix}${filename})"
     else
-        local err
-        err=$(cat "/tmp/rclone-err.$$" 2>/dev/null || true)
-        rm -f "$rclone_conf" "/tmp/rclone-err.$$"
+        rm -f "$rclone_conf"
         fail "Upload ke Google Drive gagal: ${err}"
     fi
 }
@@ -3812,6 +3860,7 @@ case "$SUBCOMMAND" in
     files-trash-empty)     op_files_trash_empty "$@" ;;
     backup-tar-website)    op_backup_tar_website "$@" ;;
     backup-tar-nodeapp)    op_backup_tar_nodeapp "$@" ;;
+    backup-test-s3)        op_backup_test_s3 "$@" ;;
     backup-upload-s3)      op_backup_upload_s3 "$@" ;;
     backup-upload-gdrive)  op_backup_upload_gdrive "$@" ;;
     restore-tar-website)   op_restore_tar_website "$@" ;;
