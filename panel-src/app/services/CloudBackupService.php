@@ -73,6 +73,13 @@ final class CloudBackupService
             if (($secretKey === null || $secretKey === '') && $existingSecret === '') {
                 throw new InvalidArgumentException('Secret Key wajib diisi');
             }
+            // A new key ID always comes with its own secret: keeping the old
+            // secret for a new key ID can only ever fail (SignatureDoesNotMatch).
+            $oldAccessKey = self::stripKey(SettingsService::get('backup_cloud_access_key'));
+            if (($secretKey === null || self::stripKey($secretKey) === '')
+                && $oldAccessKey !== '' && $oldAccessKey !== self::stripKey($accessKey)) {
+                throw new InvalidArgumentException('Access Key berubah - isi juga Secret Key (applicationKey) milik key yang baru. Secret Key lama tidak cocok dengan key lain.');
+            }
         }
 
         $pathPrefix = trim(trim($pathPrefix), '/');
