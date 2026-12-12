@@ -80,7 +80,13 @@ CRUD website statis/PHP native, ditangani `NginxService`:
   persis sama** dengan aslinya; yang sudah diedit tetap disimpan.
 - **Node.js: Deploy dari Git** (`git-clone/pull/status-nodeapp`) — isi URL
   repo + branch saat Tambah Aplikasi; repo yang sudah ada di folder app
-  terdeteksi otomatis dan punya tombol Pull. **Traffic Analysis** Node.js
+  terdeteksi otomatis dan punya tombol Pull. Kalau Pull membawa commit
+  baru, aplikasi langsung di-deploy ulang seperti **Terapkan & Restart**:
+  build command (mis. `npm ci && npm run build`) dijalankan dengan versi
+  Node.js aplikasi, lalu app + worker didaftarkan ulang di PM2. Tidak ada
+  commit baru → tidak di-restart. App yang sedang di-Stop tetap berhenti.
+  Pull dari Terminal tidak memicu ini; jalankan `pm2 restart <nama>` di
+  Terminal atau Restart di panel. **Traffic Analysis** Node.js
   (tab `Traffic Analysis` di Settings) memakai access log Nginx domain app,
   sama seperti Website (`TrafficService`, cache 5 menit; log `-ssl` ikut
   dibaca). Kolom **Traffic** di tabel Website/Node.js berisi sparkline 14 hari.

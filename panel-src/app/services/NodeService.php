@@ -721,19 +721,54 @@ final class NodeService
         return $status;
     }
 
-    /** Fast-forward-only git pull di folder app; app tidak di-restart otomatis (tekan Restart bila perlu). */
+    /**
+     * Fast-forward-only git pull in the app's folder. When the pull brought
+     * in new commits, the app is redeployed the same way as "Terapkan &
+     * Restart": its build command (npm install / npm run build, ...) runs
+     * with the app's own Node.js version, then the app and its workers are
+     * re-registered in PM2 - so the new code is live without a manual
+     * Restart. An app the operator stopped stays stopped.
+     *
+     * @return array{is_git:bool,changed:bool,restart:string,commit?:string,...}
+     *   restart: 'restarted' | 'unchanged' (nothing new pulled) | 'stopped'
+     */
     public static function gitPull(int $id, ?int $userId): array
     {
         $app = self::find($id);
         if ($app === null) {
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
         }
+        $before = self::gitStatus($id)['commit'] ?? null;
         $result = Executor::run('git-pull-nodeapp', [$app['app_name']], null, 60);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal git pull: ' . $result['output']);
         }
-        ActivityLog::record($userId, 'nodejs.git_pull', "Git pull untuk {$app['app_name']}");
-        return self::gitStatus($id) ?? ['is_git' => false];
+        $status = self::gitStatus($id) ?? ['is_git' => false];
+        $changed = ($status['commit'] ?? null) !== $before;
+
+        $restart = 'unchanged';
+        if ($changed) {
+            $proc = nodejs_pm2_status_map()[$app['pm2_name']] ?? null;
+            if ($proc !== null && ($proc['status'] ?? '') === 'stopped') {
+                $restart = 'stopped';
+            } else {
+                NodeWorkerService::adoptManualWorkers($app, $userId);
+                $current = self::find($id) ?? $app;
+                $deploy = nodejs_pm2_deploy(
+                    $current['pm2_name'], self::buildEcosystem($current), (string) $current['node_version'],
+                    $current['build_command'] ?: null, NodeWorkerService::disabledPm2Names($id)
+                );
+                if (!$deploy['ok']) {
+                    ActivityLog::record($userId, 'nodejs.git_pull', "Git pull untuk {$app['app_name']} ({$before} -> " . ($status['commit'] ?? '?') . '), restart gagal');
+                    throw new RuntimeException('Git pull berhasil, tapi build/restart gagal: ' . $deploy['output']);
+                }
+                $restart = 'restarted';
+            }
+        }
+
+        $detail = $changed ? "{$before} -> " . ($status['commit'] ?? '?') . ", {$restart}" : 'tidak ada perubahan';
+        ActivityLog::record($userId, 'nodejs.git_pull', "Git pull untuk {$app['app_name']} ({$detail})");
+        return $status + ['changed' => $changed, 'restart' => $restart];
     }
 
     /** @return array<int,array{date:string,count:int}> kosong-isi nol bila app belum punya domain */

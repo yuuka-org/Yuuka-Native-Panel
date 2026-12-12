@@ -57,8 +57,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('success', "Aplikasi {$app['app_name']} berhasil dijalankan via PM2 (port {$port}).{$sslNote}");
         } elseif ($action === 'git_pull') {
             Rbac::require('nodejs.control');
-            NodeService::gitPull((int) $_POST['id'], $user['id']);
-            flash('success', 'Berhasil git pull. Restart aplikasi agar perubahan aktif.');
+            $pull = NodeService::gitPull((int) $_POST['id'], $user['id']);
+            if ($pull['restart'] === 'restarted') {
+                flash('success', 'Berhasil git pull (' . ($pull['commit'] ?? '') . '). Aplikasi sudah di-build ulang & di-restart.');
+            } elseif ($pull['restart'] === 'stopped') {
+                flash('success', 'Berhasil git pull (' . ($pull['commit'] ?? '') . '). Aplikasi sedang di-Stop, jadi tidak di-restart - Start untuk menjalankan versi baru.');
+            } else {
+                flash('success', 'Sudah versi terbaru, tidak ada perubahan dari remote.');
+            }
         } elseif ($action === 'clone') {
             Rbac::require('nodejs.create');
             ProjectCloneService::clone((string) ($_POST['src'] ?? ''), (string) ($_POST['dest'] ?? ''), ($_POST['with_git'] ?? '') === '1', $user['id'], ProjectCloneService::pathsFromPost($_POST));
@@ -440,7 +446,7 @@ window.nodejsOpenSettings = function (id, tab) {
 })();
 
 function nodeGitPull(id, name) {
-  if (!confirm('Git pull untuk ' + name + '? (fast-forward only)')) { return; }
+  if (!confirm('Git pull untuk ' + name + '? (fast-forward only)\n\nKalau ada commit baru, aplikasi otomatis di-build ulang (build command) & di-restart.')) { return; }
   document.getElementById('gitPullId').value = id;
   document.getElementById('gitPullForm').submit();
 }
