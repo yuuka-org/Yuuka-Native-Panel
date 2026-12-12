@@ -386,6 +386,27 @@ itu sebagai **path script** relatif ke `/home/nodeapps`.
 Kalau deploy ulang itu sendiri gagal, pesan error-nya ditampilkan (misalnya
 script belum ada di folder aplikasi).
 
+## Terminal: `pm2 list` kosong / `Spawning PM2 daemon with pm2_home=/var/www/.pm2`
+
+Aplikasi berjalan normal di menu Node.js Apps, tapi `pm2 list` di Terminal
+kosong dan PM2 malah menyalakan daemon baru.
+
+**Penyebab:** Terminal berjalan sebagai `panelterm` dengan `HOME=/var/www`
+dan tidak punya akses ke `/home/nodeapps/.pm2`. PM2 jadi memakai
+`/var/www/.pm2` dan membuat daemon sendiri yang tidak punya aplikasi apa pun.
+
+**Perbaikan:** jalankan `sudo bash update.sh`. Update ini:
+
+- mem-bind `/home/nodeapps/.pm2` ke sandbox Terminal dan menyetel `PM2_HOME`;
+- memberi ACL `panelterm` di `.pm2` (diterapkan sebagai `nodeapps`, bukan root);
+- menyetel umask daemon PM2 ke `002` supaya socket-nya bisa disambungi;
+- menghapus daemon/folder liar `/var/www/.pm2`.
+
+Sesi Terminal yang sedang terbuka tersambung ulang otomatis. Proses
+aplikasi tidak di-restart. Kalau muncul peringatan `Sebagian ACL ... gagal
+diterapkan`, ada file di `/home/nodeapps/.pm2` yang bukan milik `nodeapps`;
+cek dengan `sudo find /home/nodeapps/.pm2 ! -user nodeapps`.
+
 ## SSH tersambung lalu `connection reset by peer` setelah update panel
 
 **Gejala**: koneksi TCP ke port SSH berhasil, klien menampilkan "Starting

@@ -580,7 +580,9 @@ as_nodeapps() {
     # left inherited, Node/libuv's child-process setup fails to resolve the
     # working directory and PM2 reports this as a misleading "spawn EACCES"
     # that looks like a permission problem on the node binary itself.
-    runuser -u nodeapps -- bash -lc "cd '${NODEAPPS_HOME}' && export NVM_DIR='${NODEAPPS_HOME}/.nvm'; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; $*"
+    # umask 002: a PM2 daemon spawned from here creates its sockets
+    # ACL-writable for the Terminal (see modules/terminal.sh).
+    runuser -u nodeapps -- bash -lc "umask 002; cd '${NODEAPPS_HOME}' && export NVM_DIR='${NODEAPPS_HOME}/.nvm'; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; $*"
 }
 
 # Gives every PM2 (re)start its own log file ("<app><17-digit

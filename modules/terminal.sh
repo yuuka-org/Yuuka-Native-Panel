@@ -29,6 +29,9 @@ TERMINAL_NODEAPPS_HOME="/home/nodeapps"
 TERMINAL_NODEAPPS_BASE="/home/nodeapps/apps"
 TERMINAL_PORT="7682"
 TERMINAL_SYSTEMD_UNIT="panelterm-ttyd"
+# PM2 daemon of 'nodeapps' - shared with the Terminal so `pm2 list` there
+# shows the panel's apps (instead of spawning an empty daemon of its own).
+TERMINAL_PM2_HOME="/home/nodeapps/.pm2"
 
 # ---------------------------------------------------------------------------
 # Ubuntu 24.04+ restricts unprivileged user namespaces (CLONE_NEWUSER) via
@@ -166,6 +169,43 @@ module_terminal_create_user() {
 # 750/640 mode bits - see panel-exec.sh's fm_owner_for_scope) - a bind
 # mount inside bwrap does NOT bypass the underlying permission check, so
 # without this panelterm could see the paths but not actually write them.
+# Lets the Terminal (panelterm, sandboxed) talk to nodeapps' PM2 daemon:
+#  - ACLs on ~nodeapps/.pm2, set BY nodeapps itself (owner - no root
+#    touching that tree). Applies to the daemon's current sockets too, so
+#    no app has to restart for this.
+#  - The daemon runs with umask 0002 from now on (systemd drop-in +
+#    as_nodeapps): sockets it creates later are group/ACL-writable - with
+#    the default 022 the ACL mask would cap panelterm at r-x and connect()
+#    is refused.
+# panelterm can already edit every app's code, which nodeapps runs, so
+# controlling the same apps through PM2 grants nothing new.
+module_terminal_share_pm2() {
+    id nodeapps &>/dev/null || return 0
+    runuser -u nodeapps -- mkdir -p "$TERMINAL_PM2_HOME" 2>/dev/null || true
+    if [[ -d "$TERMINAL_PM2_HOME" && ! -L "$TERMINAL_PM2_HOME" ]]; then
+        runuser -u nodeapps -- setfacl -P -R -m "u:${TERMINAL_USER}:rwX" -d -m "u:${TERMINAL_USER}:rwX" -d -m "u:nodeapps:rwX" "$TERMINAL_PM2_HOME" 2>/dev/null \
+            || log_warn "Sebagian ACL ${TERMINAL_PM2_HOME} gagal diterapkan (file bukan milik nodeapps?)"
+    fi
+
+    local dropin_dir="/etc/systemd/system/pm2-nodeapps.service.d"
+    mkdir -p "$dropin_dir"
+    if write_file_if_changed "${dropin_dir}/yuuka-umask.conf" <<'UMASK_EOF'
+# Dikelola Yuuka Panel (modules/terminal.sh): socket PM2 bisa dipakai
+# Terminal panel (ACL panelterm) - umask 022 memotong izin tulis ACL.
+[Service]
+UMask=0002
+UMASK_EOF
+    then
+        systemctl daemon-reload 2>/dev/null || true
+    fi
+
+    # Daemon PM2 kosong yang dulu dibuat Terminal sendiri (HOME=/var/www).
+    if [[ -d "${TERMINAL_WWW_BASE}/.pm2" && ! -L "${TERMINAL_WWW_BASE}/.pm2" ]] \
+        && [[ "$(stat -c %U "${TERMINAL_WWW_BASE}/.pm2")" == "$TERMINAL_USER" ]]; then
+        runuser -u "$TERMINAL_USER" -- rm -rf -- "${TERMINAL_WWW_BASE}/.pm2" 2>/dev/null || true
+    fi
+}
+
 module_terminal_apply_acls() {
     log_step "Menerapkan ACL baca-tulis untuk ${TERMINAL_USER}"
 
@@ -217,6 +257,8 @@ module_terminal_apply_acls() {
         log_warn "Verifikasi ACL gagal - ${TERMINAL_USER} mungkin belum bisa baca-tulis penuh di ${TERMINAL_WWW_BASE}"
     fi
     rm -rf "$test_dir" 2>/dev/null
+
+    module_terminal_share_pm2
 
     state_mark "terminal:acls_applied"
 }
@@ -404,6 +446,19 @@ __yp_prompt() {
     __YP_RT_SHOW="${__YP_RT:+ ($__YP_RT)}"
 }
 
+# pm2 talks to the daemon of user nodeapps (PM2_HOME=/home/nodeapps/.pm2).
+# If that daemon isn't running, plain pm2 would start ITS OWN daemon as
+# panelterm inside nodeapps' PM2_HOME - refuse instead.
+pm2() {
+    if [ -n "${PM2_HOME:-}" ]; then
+        if [ ! -S "$PM2_HOME/rpc.sock" ] || [ -O "$PM2_HOME/rpc.sock" ]; then
+            echo "Daemon PM2 (user nodeapps) tidak berjalan - start aplikasi dari panel (Node.js Apps) dulu." >&2
+            return 1
+        fi
+    fi
+    command pm2 "$@"
+}
+
 PROMPT_COMMAND="__yp_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 # \w would show /var/www (HOME in the sandbox) as "~" - full path instead.
 PS1='\[\e[1;32m\]${YP_USER}@${YP_HOST}\[\e[0m\]:\[\e[1;34m\]${PWD}\[\e[0;33m\]${__YP_RT_SHOW}\[\e[0m\]\$ '
@@ -437,11 +492,12 @@ ExecStart=${ttyd_bin} -i 127.0.0.1 -p ${TERMINAL_PORT} -b /terminal -W -O -a ${b
     --ro-bind-try /lib64 /lib64 --ro-bind /etc /etc \\
     --ro-bind-try /run/systemd/resolve /run/systemd/resolve \\
     --ro-bind-try ${TERMINAL_NODEAPPS_HOME}/.nvm ${TERMINAL_NODEAPPS_HOME}/.nvm \\
+    --bind-try ${TERMINAL_PM2_HOME} ${TERMINAL_PM2_HOME} \\
     --bind ${TERMINAL_WWW_BASE} ${TERMINAL_WWW_BASE} --bind ${TERMINAL_NODEAPPS_BASE} ${TERMINAL_NODEAPPS_BASE} \\
     --proc /proc --dev /dev --tmpfs /tmp --chdir ${TERMINAL_WWW_BASE} \\
     --unshare-all --share-net --die-with-parent \\
     --clearenv --setenv HOME ${TERMINAL_WWW_BASE} --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin --setenv TERM xterm-256color --setenv LANG C.UTF-8 \\
-    --setenv NVM_DIR ${TERMINAL_NODEAPPS_HOME}/.nvm --setenv NPM_CONFIG_CACHE /tmp/npm-cache \\
+    --setenv NVM_DIR ${TERMINAL_NODEAPPS_HOME}/.nvm --setenv NPM_CONFIG_CACHE /tmp/npm-cache --setenv PM2_HOME ${TERMINAL_PM2_HOME} \\
     bash -c 'if [ -n "\$1" ]; then cd -- "\$1" 2>/dev/null || true; fi; export YP_USER="\$2" YP_HOST="\$3"; if [ -r ${TERMINAL_RCFILE} ]; then exec bash --rcfile ${TERMINAL_RCFILE} -i; fi; [ -s "\$NVM_DIR/nvm.sh" ] && . "\$NVM_DIR/nvm.sh"; exec bash' bash
 Restart=on-failure
 RestartSec=2

@@ -758,6 +758,19 @@ server yang dipakai. Peta versi ditulis ke
 Manager dibuka dan ada yang berubah. Rcfile-nya ada di
 `/etc/yuuka-panel/terminal/bashrc`, dikelola `modules/terminal.sh`.
 
+**PM2 di Terminal**: `pm2 list`, `pm2 logs`, `pm2 restart <nama>`, dst. di
+Terminal langsung memakai daemon PM2 milik `nodeapps` (yang dipakai menu
+Node.js Apps), bukan daemon baru yang kosong. Sandbox Terminal mem-bind
+`/home/nodeapps/.pm2` dan menyetel `PM2_HOME` ke sana. `panelterm` diberi
+ACL `rwX` di folder itu, dan daemon PM2 berjalan dengan umask `002`
+(drop-in `pm2-nodeapps.service.d/yuuka-umask.conf`), supaya socket
+`rpc.sock`/`pub.sock` bisa disambungi dari Terminal. Kalau daemon nodeapps
+sedang tidak berjalan, perintah `pm2` di Terminal menolak dengan pesan
+jelas, alih-alih diam-diam menyalakan daemon kosong di `/var/www/.pm2`.
+Konsekuensinya: siapa pun yang punya akses Terminal bisa mengontrol semua
+proses PM2 (stop/restart/delete), sama seperti lewat menu Node.js Apps.
+Proses tetap berjalan sebagai `nodeapps`, bukan root.
+
 **Proteksi khusus mode Jelajahi Semua**: hapus dan rename **ditolak** untuk
 entri level-teratas (folder website/app itu sendiri) — mencegah situs
 terhapus lewat File Manager tanpa lewat alur "Hapus Website"/"Hapus

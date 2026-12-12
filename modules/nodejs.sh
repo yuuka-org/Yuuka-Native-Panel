@@ -16,7 +16,8 @@ NODE_DEFAULT_VERSION="${NODE_INITIAL_VERSION}"
 
 as_nodeapps() {
     # Run a command as the nodeapps user with NVM loaded into the shell
-    runuser -u nodeapps -- bash -lc "export NVM_DIR='${NVM_DIR}'; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; $*"
+    # umask 002: PM2 daemon sockets stay ACL-writable for the panel Terminal.
+    runuser -u nodeapps -- bash -lc "umask 002; export NVM_DIR='${NVM_DIR}'; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; $*"
 }
 
 module_nodejs_install_nvm() {
