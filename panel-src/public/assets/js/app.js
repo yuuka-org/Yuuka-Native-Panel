@@ -398,6 +398,19 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!(form instanceof HTMLFormElement)) return;
     var submitter = e.submitter;
     if (submitter && submitter.tagName === 'BUTTON') {
+      // The form data set is built AFTER this event, and a disabled
+      // submitter is left out of it - so <button name="action"
+      // value="..."> would arrive without its value ("Aksi tidak
+      // dikenal"). Carry it over in a hidden input first.
+      form.querySelectorAll('input[data-submitter-proxy]').forEach(function (old) { old.remove(); });
+      if (submitter.name) {
+        var proxy = document.createElement('input');
+        proxy.type = 'hidden';
+        proxy.name = submitter.name;
+        proxy.value = submitter.value;
+        proxy.setAttribute('data-submitter-proxy', '');
+        form.appendChild(proxy);
+      }
       submitter.classList.add('is-loading');
       submitter.disabled = true;
     } else {

@@ -70,6 +70,7 @@ if ($tab === 'default') {
         $default['content'] = (string) $_SESSION['nginx_default_draft'];
         unset($_SESSION['nginx_default_draft']);
     }
+    $detected = NginxConfigService::detectPreset($default['content']);
 }
 
 $pageTitle = 'Konfigurasi Nginx';
@@ -148,11 +149,12 @@ include __DIR__ . '/partials/header.php';
           <input type="hidden" name="action" value="default_preset">
           <?php foreach (NginxConfigService::PRESETS as $key => $label): ?>
             <div class="form-check mb-2">
-              <input class="form-check-input" type="radio" name="preset" id="p_<?= e($key) ?>" value="<?= e($key) ?>" <?= $key === 'tutup' ? 'checked' : '' ?>>
+              <input class="form-check-input" type="radio" name="preset" id="p_<?= e($key) ?>" value="<?= e($key) ?>" <?= $key === $detected['preset'] ? 'checked' : '' ?> required>
               <label class="form-check-label small" for="p_<?= e($key) ?>"><?= e($label) ?></label>
             </div>
           <?php endforeach; ?>
-          <input type="text" name="redirect_domain" class="form-control form-control-sm mb-2" placeholder="domain tujuan (untuk preset alihkan)">
+          <input type="text" name="redirect_domain" class="form-control form-control-sm mb-2" placeholder="domain tujuan (untuk preset alihkan)" value="<?= e($detected['domain']) ?>">
+          <p class="small text-muted mb-2"><?= $detected['preset'] === null ? 'Isi editor saat ini: <strong>kustom</strong> (bukan salah satu preset).' : 'Tanda pilihan = preset yang sedang ada di editor.' ?> Pilih preset lain lalu klik <strong>Muat ke editor</strong>, periksa, kemudian <strong>Simpan &amp; Terapkan</strong>.</p>
           <button class="btn btn-outline-primary btn-sm">Muat ke editor</button>
         </form>
         <hr>
@@ -166,8 +168,9 @@ include __DIR__ . '/partials/header.php';
       <div class="card-body">
         <form method="post">
           <?= Csrf::field() ?>
+          <input type="hidden" name="action" value="default_save">
           <textarea name="content" class="form-control font-monospace" rows="22" spellcheck="false" style="font-size:.85rem;white-space:pre"><?= e($default['content']) ?></textarea>
-          <button class="btn btn-primary mt-3" name="action" value="default_save" onclick="return confirm('Simpan dan terapkan konfigurasi default?')">Simpan &amp; Terapkan</button>
+          <button class="btn btn-primary mt-3" onclick="return confirm('Simpan dan terapkan konfigurasi default?')">Simpan &amp; Terapkan</button>
         </form>
       </div>
     </div>

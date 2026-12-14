@@ -168,6 +168,31 @@ final class NginxConfigService
         };
     }
 
+    /**
+     * Which preset a config is (comments and whitespace ignored), so the
+     * Preset radio reflects what is in the editor instead of always
+     * pointing at one preset. preset is null for a hand-edited config.
+     *
+     * @return array{preset:?string,domain:string}
+     */
+    public static function detectPreset(string $content): array
+    {
+        $norm = static fn (string $c): string => trim((string) preg_replace(
+            '/\s+/', ' ', (string) preg_replace('/^\s*#.*$/m', '', $c)
+        ));
+        $domain = preg_match('#return 301 https://([A-Za-z0-9.-]+)\$request_uri#', $content, $m) ? $m[1] : '';
+        foreach (array_keys(self::PRESETS) as $key) {
+            try {
+                if ($norm(self::presetConfig($key, $domain)) === $norm($content)) {
+                    return ['preset' => $key, 'domain' => $key === 'alihkan' ? $domain : ''];
+                }
+            } catch (InvalidArgumentException) {
+                // alihkan without a domain in the content - not that preset.
+            }
+        }
+        return ['preset' => null, 'domain' => ''];
+    }
+
     /** @return array{exists:bool,content:string} */
     public static function readDefault(): array
     {
