@@ -47,15 +47,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $configs = NginxConfigService::listConfigs();
 $content = '';
-$current = null;
+$vhost = null;
 $loadError = null;
 if ($tab === 'domain' && $selected !== '') {
     foreach ($configs as $c) {
         if ($c['name'] === $selected) {
-            $current = $c;
+            $vhost = $c;
         }
     }
-    if ($current !== null) {
+    if ($vhost !== null) {
         try {
             $content = NginxConfigService::read($selected);
         } catch (RuntimeException $e) {
@@ -107,26 +107,26 @@ include __DIR__ . '/partials/header.php';
     </div>
   </div>
   <div class="col-lg-8">
-    <?php if ($current === null): ?>
+    <?php if ($vhost === null): ?>
       <div class="alert alert-info mb-0">Pilih vhost di kiri untuk melihat dan mengubah konfigurasinya.</div>
     <?php elseif ($loadError !== null): ?>
       <div class="alert alert-danger mb-0"><?= e($loadError) ?></div>
     <?php else: ?>
       <div class="card stat-card">
-        <div class="card-header bg-white fw-semibold"><?= e($current['domain']) ?> <small class="text-muted"><?= e($current['name']) ?>.conf</small></div>
+        <div class="card-header bg-white fw-semibold"><?= e($vhost['domain']) ?> <small class="text-muted"><?= e($vhost['name']) ?>.conf</small></div>
         <div class="card-body">
-          <?php if ($current['override']): ?>
+          <?php if ($vhost['override']): ?>
             <div class="alert alert-warning py-2">Konfigurasi ini <strong>manual</strong>: pengaturan situs (PHP, SSL, redirect, dll) tidak lagi mengubah file ini sampai Anda mengembalikannya ke otomatis.</div>
           <?php else: ?>
             <div class="alert alert-secondary py-2">Konfigurasi otomatis panel. Setelah Anda menyimpan perubahan di sini, vhost ini menjadi <strong>manual</strong> (tidak ditimpa generator).</div>
           <?php endif; ?>
           <form method="post">
             <?= Csrf::field() ?>
-            <input type="hidden" name="site" value="<?= e($current['name']) ?>">
+            <input type="hidden" name="site" value="<?= e($vhost['name']) ?>">
             <textarea name="content" class="form-control font-monospace" rows="26" spellcheck="false" style="font-size:.85rem;white-space:pre"><?= e($content) ?></textarea>
             <div class="d-flex gap-2 mt-3">
               <button class="btn btn-primary" name="action" value="save" onclick="return confirm('Simpan dan terapkan konfigurasi ini?')">Simpan &amp; Terapkan</button>
-              <?php if ($current['override']): ?>
+              <?php if ($vhost['override']): ?>
                 <button class="btn btn-outline-secondary" name="action" value="reset" onclick="return confirm('Kembalikan ke konfigurasi otomatis panel?')">Kembalikan ke otomatis</button>
               <?php endif; ?>
             </div>
