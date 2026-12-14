@@ -228,6 +228,59 @@ op_nginx_write_config() {
     echo "OK: konfigurasi ${site} ditulis dan valid"
 }
 
+# Baca isi konfigurasi vhost (sites-available) untuk editor "Konfigurasi Nginx".
+op_nginx_read_config() {
+    local site="$1"
+    require_match "$site" "$RE_SITENAME" "sitename"
+    local target="${NGINX_AVAILABLE}/${site}.conf"
+    require_path_within "$target" "$NGINX_AVAILABLE" >/dev/null
+    [[ -f "$target" ]] || fail "Konfigurasi ${site} tidak ditemukan"
+    cat "$target"
+}
+
+# Server "default" (catch-all host tak dikenal, HTTP 80 + HTTPS 443). Satu berkas
+# tetap yang dikelola panel; ditulis dengan pola yang sama: nginx -t gagal -> rollback.
+NGINX_DEFAULT_CONF="/etc/nginx/conf.d/00-yuuka-default-ssl.conf"
+
+op_nginx_default_read() {
+    [[ -f "$NGINX_DEFAULT_CONF" ]] || fail "Konfigurasi default belum ada"
+    cat "$NGINX_DEFAULT_CONF"
+}
+
+op_nginx_default_write() {
+    local tmp
+    tmp=$(mktemp)
+    cat > "$tmp"
+    [[ -s "$tmp" ]] || { rm -f "$tmp"; fail "Konten konfigurasi kosong"; }
+
+    local previous_backup=""
+    if [[ -f "$NGINX_DEFAULT_CONF" ]]; then
+        previous_backup=$(mktemp)
+        cp -a "$NGINX_DEFAULT_CONF" "$previous_backup"
+    fi
+
+    ensure_fallback_ssl
+    mkdir -p /etc/nginx/conf.d
+    mv "$tmp" "$NGINX_DEFAULT_CONF"
+    chown root:root "$NGINX_DEFAULT_CONF"
+    chmod 644 "$NGINX_DEFAULT_CONF"
+
+    if ! nginx -t 2>/tmp/nginx-test-err.$$; then
+        if [[ -n "$previous_backup" ]]; then
+            mv "$previous_backup" "$NGINX_DEFAULT_CONF"
+        else
+            rm -f "$NGINX_DEFAULT_CONF"
+        fi
+        local err
+        err=$(cat /tmp/nginx-test-err.$$ 2>/dev/null || true)
+        rm -f "/tmp/nginx-test-err.$$"
+        fail "nginx -t gagal, konfigurasi default dibatalkan: ${err}"
+    fi
+    rm -f "/tmp/nginx-test-err.$$" "$previous_backup" 2>/dev/null || true
+    systemctl reload nginx
+    echo "OK: konfigurasi default ditulis, valid, dan nginx di-reload"
+}
+
 # `limit_req_zone` is only valid at nginx's http{} context, never inside a
 # single server{} block - every rate-limited site's zone is declared
 # together in this ONE shared file instead, auto-included at http level
@@ -3830,6 +3883,9 @@ case "$SUBCOMMAND" in
     nginx-test)            op_nginx_test ;;
     nginx-reload)          op_nginx_reload ;;
     nginx-write-config)    op_nginx_write_config "$@" ;;
+    nginx-read-config)     op_nginx_read_config "$@" ;;
+    nginx-default-read)    op_nginx_default_read ;;
+    nginx-default-write)   op_nginx_default_write ;;
     nginx-write-ratelimit-zones) op_nginx_write_ratelimit_zones ;;
     nginx-enable)          op_nginx_enable "$@" ;;
     nginx-disable)         op_nginx_disable "$@" ;;

@@ -164,6 +164,16 @@ final class NginxService
         return $stmt->fetch() ?: null;
     }
 
+    /** Dipakai NginxConfigService::reset(): bangun ulang semua vhost website (override sudah dihapus). */
+    public static function regenerateSite(int $id): void
+    {
+        $site = self::find($id);
+        if ($site === null) {
+            throw new InvalidArgumentException('Website tidak ditemukan');
+        }
+        self::regenerateAllConfigs($site);
+    }
+
     /** Regenerates the primary domain's config plus every additional domain this site owns (see addDomain()) - each domain keeps its OWN ssl_enabled, they're issued/revoked independently. */
     private static function regenerateAllConfigs(array $site): void
     {

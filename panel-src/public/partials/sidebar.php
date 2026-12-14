@@ -17,6 +17,7 @@ $links = [
     ['href' => '/file_manager', 'icon' => 'bi-folder2-open', 'label' => t('sidebar.file_manager'), 'perm' => 'files.view', 'group' => 'sites'],
     ['href' => '/databases', 'icon' => 'bi-database', 'label' => t('sidebar.database'), 'perm' => 'database.view', 'group' => 'sites'],
     ['href' => '/domains', 'icon' => 'bi-hdd-network', 'label' => t('sidebar.domain'), 'perm' => 'domain.manage', 'group' => 'sites'],
+    ['href' => '/nginx_config', 'icon' => 'bi-braces', 'label' => t('sidebar.nginx_config'), 'perm' => 'server.manage_configuration', 'group' => 'server'],
     ['href' => '/cron', 'icon' => 'bi-clock-history', 'label' => t('sidebar.cron_jobs'), 'perm' => 'cron.view', 'group' => 'server'],
     ['href' => '/logs', 'icon' => 'bi-file-text', 'label' => t('sidebar.log'), 'perm' => 'logs.view', 'group' => 'server'],
     ['href' => '/cloudflare', 'icon' => 'bi-cloud', 'label' => t('sidebar.cloudflare_tunnel'), 'perm' => 'monitoring.view', 'group' => 'server'],

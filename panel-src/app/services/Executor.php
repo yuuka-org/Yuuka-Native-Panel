@@ -18,6 +18,7 @@ final class Executor
 {
     private const WHITELIST = [
         'nginx-test', 'nginx-reload', 'nginx-write-config', 'nginx-enable',
+        'nginx-read-config', 'nginx-default-read', 'nginx-default-write',
         'nginx-disable', 'nginx-delete', 'nginx-write-ratelimit-zones',
         'pm2-deploy', 'pm2-ecosystem-read', 'pm2-start', 'pm2-stop', 'pm2-restart', 'pm2-reload', 'pm2-delete',
         'pm2-jlist', 'pm2-restart-all', 'pm2-describe', 'pm2-logs', 'pm2-logs-size', 'pm2-logs-tail',
@@ -70,7 +71,7 @@ final class Executor
      * silently merges that batch's last log line with the FIRST line of
      * the next poll's batch once appended together in the browser.
      */
-    private const RAW_OUTPUT_SUBCOMMANDS = ['files-read', 'files-list', 'files-search', 'files-trash-list', 'git-status-website', 'git-status-nodeapp', 'plugin-exec', 'pm2-logs-tail'];
+    private const RAW_OUTPUT_SUBCOMMANDS = ['files-read', 'files-list', 'files-search', 'files-trash-list', 'git-status-website', 'git-status-nodeapp', 'plugin-exec', 'pm2-logs-tail', 'nginx-read-config', 'nginx-default-read'];
 
     /**
      * @param string[] $args

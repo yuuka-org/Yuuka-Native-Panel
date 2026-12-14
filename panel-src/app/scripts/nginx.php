@@ -518,9 +518,36 @@ server {
 CONF;
 }
 
-function nginx_write_config(string $siteName, string $content): array
+/**
+ * Satu-satunya pintu penulisan vhost. Bila admin menyimpan konfigurasi manual untuk
+ * vhost ini (tabel nginx_overrides, lihat NginxConfigService), isi manual itulah yang
+ * ditulis - bukan hasil generator - supaya tidak tertimpa saat pengaturan situs diubah.
+ * $abaikanOverride = true hanya dipakai NginxConfigService saat menyimpan override itu sendiri.
+ */
+function nginx_write_config(string $siteName, string $content, bool $abaikanOverride = false): array
 {
+    if (!$abaikanOverride) {
+        $manual = NginxConfigService::override($siteName);
+        if ($manual !== null) {
+            $content = $manual;
+        }
+    }
     return Executor::run('nginx-write-config', [$siteName], $content, 20);
+}
+
+function nginx_read_config(string $siteName): array
+{
+    return Executor::run('nginx-read-config', [$siteName], null, 10);
+}
+
+function nginx_default_read(): array
+{
+    return Executor::run('nginx-default-read', [], null, 10);
+}
+
+function nginx_default_write(string $content): array
+{
+    return Executor::run('nginx-default-write', [], $content, 30);
 }
 
 function nginx_enable_site(string $siteName): array

@@ -805,6 +805,26 @@ kedalaman berapa pun.
   dicatat di tabel `databases_registry`.
 - `dropDatabase($registryId, $userId)` — hapus database + user terkait.
 
+## Konfigurasi Nginx (`nginx_config.php`, admin)
+
+Edit konfigurasi Nginx dari panel tanpa terminal, ditangani `NginxConfigService`:
+
+- **Tab Domain** - daftar semua vhost (website PHP, domain tambahan, Node.js, wildcard). Pilih
+  satu untuk melihat isi file dan mengubahnya. Simpan = tulis lewat `nginx-write-config`
+  (`nginx -t`, rollback otomatis bila invalid) + enable, lalu isinya dicatat sebagai
+  **override** di tabel `nginx_overrides` (migration `2026121400`). Selama override ada,
+  `nginx_write_config()` menulis isi manual itu setiap vhost ditulis ulang, jadi edit tidak
+  tertimpa generator saat pengaturan situs diubah. "Kembalikan ke otomatis" menghapus override
+  (website PHP langsung dibangun ulang; Node.js/wildcard dibangun ulang saat pengaturannya
+  disimpan berikutnya).
+- **Tab Default (catch-all)** - server yang menangkap host tak dikenal (akses lewat IP, domain
+  asing, scanner), berkas `/etc/nginx/conf.d/00-yuuka-default-ssl.conf` (HTTP 80 + HTTPS 443).
+  Ada preset: tutup HTTPS saja (bawaan instalasi), tutup HTTP+HTTPS (444), atau alihkan ke
+  domain utama; atau edit teks bebas. Disimpan lewat `nginx-default-write` (`nginx -t` +
+  rollback + reload). Bila port 80 sudah dipakai slot wildcard sebagai `default_server`,
+  `nginx -t` menolak bentrok dan perubahan dibatalkan otomatis.
+- Izin: `server.manage_configuration` (admin). Aktivitas dicatat di `activity_log`.
+
 ## Domain
 
 `DomainService` — registry gabungan domain untuk website PHP maupun

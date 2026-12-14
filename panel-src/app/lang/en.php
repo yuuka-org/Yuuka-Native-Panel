@@ -46,6 +46,7 @@ return [
         'file_manager' => 'File Manager',
         'database' => 'Database',
         'domain' => 'Domain',
+        'nginx_config' => 'Nginx Config',
         'cron_jobs' => 'Cron Jobs',
         'log' => 'Log',
         'cloudflare_tunnel' => 'Cloudflare Tunnel',
