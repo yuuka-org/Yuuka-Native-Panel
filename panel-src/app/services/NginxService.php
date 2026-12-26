@@ -48,7 +48,7 @@ final class NginxService
         }
 
         if ($gitRepoUrl !== null && $gitRepoUrl !== '') {
-            $clone = Executor::run('git-clone-website', [$domain, $gitRepoUrl, (string) $gitBranch], null, 120);
+            $clone = Executor::run('git-clone-website', [$domain, $gitRepoUrl, (string) $gitBranch], null, 900);
             if (!$clone['ok']) {
                 throw new RuntimeException('Gagal clone repository Git: ' . $clone['output']);
             }
@@ -793,7 +793,7 @@ final class NginxService
         }
         // No git_repo_url check: repos cloned by hand (terminal) are
         // auto-detected from the .git folder on disk instead.
-        $result = Executor::run('git-pull-website', [self::siteDirName($site)], null, 60);
+        $result = Executor::run('git-pull-website', [self::siteDirName($site)], null, 600);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal git pull: ' . $result['output']);
         }
@@ -965,7 +965,7 @@ final class NginxService
         }
 
         if ($deleteFiles) {
-            Executor::run('fs-remove-website', [$site['domain']], null, 30);
+            Executor::run('fs-remove-website', [$site['domain']], null, 600);
         }
 
         $pdo = Database::app();

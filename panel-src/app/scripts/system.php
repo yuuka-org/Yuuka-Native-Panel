@@ -168,7 +168,7 @@ function sys_service_restart(string $serviceName): bool
     if (!Validator::serviceName($serviceName)) {
         throw new InvalidArgumentException('Service tidak dikenal');
     }
-    $result = Executor::run('service-restart', [$serviceName], null, 10);
+    $result = Executor::run('service-restart', [$serviceName], null, 90);
     if (!$result['ok']) {
         throw new RuntimeException('Gagal menjadwalkan restart: ' . $result['output']);
     }
@@ -185,7 +185,7 @@ function sys_service_restart(string $serviceName): bool
  */
 function sys_pm2_restart_all(): bool
 {
-    $result = Executor::run('pm2-restart-all', [], null, 60);
+    $result = Executor::run('pm2-restart-all', [], null, 180);
     if (!$result['ok']) {
         throw new RuntimeException('Gagal restart semua aplikasi Node.js: ' . $result['output']);
     }
@@ -223,7 +223,7 @@ function sys_installer_version_info(): array
 /** @return array{ok:bool,behind:int} ok=false means the check itself failed (network/git), not "0 behind". */
 function sys_installer_check_update(): array
 {
-    $result = Executor::run('installer-check-update', [], null, 30);
+    $result = Executor::run('installer-check-update', [], null, 90);
     if (!$result['ok']) {
         return ['ok' => false, 'behind' => 0];
     }
@@ -247,7 +247,7 @@ function sys_installer_self_update_status(): string
  */
 function sys_installer_self_update(): void
 {
-    $result = Executor::run('installer-self-update', [], null, 30);
+    $result = Executor::run('installer-self-update', [], null, 120);
     if (!$result['ok']) {
         throw new RuntimeException('Gagal memulai update: ' . $result['output']);
     }

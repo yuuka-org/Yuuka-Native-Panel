@@ -40,7 +40,7 @@ final class SSLService
         }
         $type = self::domainType($domain);
 
-        $result = Executor::run('certbot-issue', [$domain, $email, $keyType], null, 90);
+        $result = Executor::run('certbot-issue', [$domain, $email, $keyType], null, 300);
         if (!$result['ok']) {
             throw new RuntimeException('Penerbitan SSL gagal (pastikan DNS domain sudah mengarah ke server ini): ' . $result['output']);
         }
@@ -98,7 +98,7 @@ final class SSLService
             throw new InvalidArgumentException('Email tidak valid');
         }
 
-        $result = Executor::run('panel-ssl-issue', [$email], null, 90);
+        $result = Executor::run('panel-ssl-issue', [$email], null, 300);
         if (!$result['ok']) {
             throw new RuntimeException('Penerbitan SSL untuk domain panel gagal (pastikan DNS domain panel sudah mengarah ke server ini): ' . $result['output']);
         }
@@ -129,7 +129,7 @@ final class SSLService
         Database::app()->prepare('UPDATE domains SET ssl_enabled = 0 WHERE domain = :d')->execute(['d' => $domain]);
         Database::app()->prepare('UPDATE websites SET ssl_enabled = 0 WHERE domain = :d')->execute(['d' => $domain]);
 
-        $result = Executor::run('certbot-remove', [$domain], null, 30);
+        $result = Executor::run('certbot-remove', [$domain], null, 60);
         if (!$result['ok']) {
             throw new RuntimeException('Nginx sudah dikembalikan ke HTTP biasa, tapi gagal menghapus berkas sertifikat: ' . $result['output']);
         }

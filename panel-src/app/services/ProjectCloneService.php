@@ -104,7 +104,7 @@ final class ProjectCloneService
 
         $args = [$src['kind'], $src['dir'], $dest['kind'], $dest['dir'], $withGit ? 'with-git' : 'no-git'];
         array_push($args, ...$clean);
-        $result = Executor::run('project-clone', $args, null, 300);
+        $result = Executor::run('project-clone', $args, null, 3600);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal clone: ' . $result['output']);
         }

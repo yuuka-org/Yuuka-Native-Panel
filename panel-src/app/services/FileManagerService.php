@@ -202,7 +202,7 @@ final class FileManagerService
         if (self::isOrphanedRootEntry($scope, $relPath)) {
             $args[] = 'orphan-confirmed';
         }
-        $result = Executor::run('files-delete', $args, null, 30);
+        $result = Executor::run('files-delete', $args, null, 600);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal menghapus: ' . $result['output']);
         }
@@ -243,7 +243,7 @@ final class FileManagerService
             throw new InvalidArgumentException('Ukuran ZIP melebihi batas ' . self::maxUploadMb() . ' MB (atur di menu Pengaturan)');
         }
 
-        $result = Executor::run('files-extract-zip', [$scope, $name, $relPath], $zipBytes, 120);
+        $result = Executor::run('files-extract-zip', [$scope, $name, $relPath], $zipBytes, 1800);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal mengekstrak ZIP: ' . $result['output']);
         }
@@ -259,7 +259,7 @@ final class FileManagerService
             throw new InvalidArgumentException('Path file ZIP wajib diisi');
         }
 
-        $result = Executor::run('files-extract', [$scope, $name, $relPath], null, 120);
+        $result = Executor::run('files-extract', [$scope, $name, $relPath], null, 1800);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal mengekstrak ZIP: ' . $result['output']);
         }
@@ -282,7 +282,7 @@ final class FileManagerService
             throw new InvalidArgumentException('Maksimal 100 item per kompres (dipilih: ' . count($items) . ')');
         }
 
-        $result = Executor::run('files-compress', array_merge([$scope, $name, $relPath, $destName], $items), null, 120);
+        $result = Executor::run('files-compress', array_merge([$scope, $name, $relPath, $destName], $items), null, 1800);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal membuat ZIP: ' . $result['output']);
         }
@@ -301,7 +301,7 @@ final class FileManagerService
             throw new InvalidArgumentException('Kata kunci terlalu panjang');
         }
 
-        $result = Executor::run('files-search', [$scope, $name, $query], null, 30);
+        $result = Executor::run('files-search', [$scope, $name, $query], null, 60);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal mencari file: ' . $result['output']);
         }
@@ -346,7 +346,7 @@ final class FileManagerService
         if (self::isOrphanedRootEntry($srcScope, $srcRelPath)) {
             $args[] = 'orphan-confirmed';
         }
-        $result = Executor::run('files-copy', $args, null, 60);
+        $result = Executor::run('files-copy', $args, null, 1800);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal menyalin: ' . $result['output']);
         }
@@ -374,7 +374,7 @@ final class FileManagerService
         if (self::isOrphanedRootEntry($srcScope, $srcRelPath)) {
             $args[] = 'orphan-confirmed';
         }
-        $result = Executor::run('files-move', $args, null, 60);
+        $result = Executor::run('files-move', $args, null, 1800);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal memindahkan: ' . $result['output']);
         }
@@ -466,7 +466,7 @@ final class FileManagerService
             throw new InvalidArgumentException('Item trash tidak valid');
         }
 
-        $result = Executor::run('files-trash-restore', [$scope, $name, $trashEntry], null, 30);
+        $result = Executor::run('files-trash-restore', [$scope, $name, $trashEntry], null, 600);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal memulihkan: ' . $result['output']);
         }
@@ -480,7 +480,7 @@ final class FileManagerService
             throw new InvalidArgumentException('Item trash tidak valid');
         }
 
-        $result = Executor::run('files-trash-delete', [$scope, $name, $trashEntry], null, 30);
+        $result = Executor::run('files-trash-delete', [$scope, $name, $trashEntry], null, 600);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal menghapus permanen: ' . $result['output']);
         }
@@ -491,7 +491,7 @@ final class FileManagerService
     {
         self::assertScope($scope, $name);
 
-        $result = Executor::run('files-trash-empty', [$scope, $name], null, 60);
+        $result = Executor::run('files-trash-empty', [$scope, $name], null, 600);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal mengosongkan Recycle Bin: ' . $result['output']);
         }

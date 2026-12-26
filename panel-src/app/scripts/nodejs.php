@@ -146,13 +146,14 @@ function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $no
     $extraDelete = array_values(array_filter($extraDelete, static fn ($n): bool => is_string($n) && Validator::appName($n)));
     // Python / Go / Bun apps: $nodeVersion is '' (no nvm use) and the 5th
     // argument (Python version, "go" or "bun") makes op_pm2_deploy prepare
-    // the app first - .venv + dependencies, `go build`, `bun install`. A
-    // first install / module download can take a while - 300s.
+    // the app first - .venv + dependencies, `go build`, `bun install`.
+    // Each step in op_pm2_deploy is capped at 900s itself; 3600s matches the
+    // background deploy unit's RuntimeMaxSec.
     $args = [$pm2Name, $nodeVersion, (string) $buildCommand, implode(',', $extraDelete)];
     if ($runtimeArg !== '') {
         $args[] = $runtimeArg;
     }
-    return Executor::run('pm2-deploy', $args, $ecosystemContent, $runtimeArg !== '' ? 300 : 180);
+    return Executor::run('pm2-deploy', $args, $ecosystemContent, 3600);
 }
 
 /**

@@ -57,7 +57,7 @@ final class CloudflareService
 
     public static function restart(?int $userId): void
     {
-        $result = Executor::run('cloudflared-restart', [], null, 20);
+        $result = Executor::run('cloudflared-restart', [], null, 60);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal restart cloudflared: ' . $result['output']);
         }
@@ -66,7 +66,7 @@ final class CloudflareService
 
     public static function stop(?int $userId): void
     {
-        $result = Executor::run('cloudflared-stop', [], null, 20);
+        $result = Executor::run('cloudflared-stop', [], null, 60);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal stop cloudflared: ' . $result['output']);
         }
@@ -75,7 +75,7 @@ final class CloudflareService
 
     public static function start(?int $userId): void
     {
-        $result = Executor::run('cloudflared-start', [], null, 20);
+        $result = Executor::run('cloudflared-start', [], null, 60);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal start cloudflared: ' . $result['output']);
         }

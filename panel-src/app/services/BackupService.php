@@ -53,7 +53,7 @@ final class BackupService
         $path = self::backupRoot() . '/' . $filename;
 
         $id = self::recordStart('website', $domain, $path, $userId);
-        $result = Executor::run('backup-tar-website', [$domain, $path], null, 120);
+        $result = Executor::run('backup-tar-website', [$domain, $path], null, 3600);
         self::finalize($id, $result['ok'], $path);
 
         if (!$result['ok']) {
@@ -74,7 +74,7 @@ final class BackupService
         $path = self::backupRoot() . '/' . $filename;
 
         $id = self::recordStart('nodejs', $appName, $path, $userId);
-        $result = Executor::run('backup-tar-nodeapp', [$appName, $path], null, 120);
+        $result = Executor::run('backup-tar-nodeapp', [$appName, $path], null, 3600);
         self::finalize($id, $result['ok'], $path);
 
         if (!$result['ok']) {
@@ -115,11 +115,11 @@ final class BackupService
             })(),
             'website' => (function () use ($backup) {
                 self::backupWebsite($backup['target_name'], null);
-                return Executor::run('restore-tar-website', [$backup['file_path'], $backup['target_name']], null, 120);
+                return Executor::run('restore-tar-website', [$backup['file_path'], $backup['target_name']], null, 3600);
             })(),
             'nodejs' => (function () use ($backup) {
                 self::backupNodeApp($backup['target_name'], null);
-                return Executor::run('restore-tar-nodeapp', [$backup['file_path'], $backup['target_name']], null, 120);
+                return Executor::run('restore-tar-nodeapp', [$backup['file_path'], $backup['target_name']], null, 3600);
             })(),
             default => throw new InvalidArgumentException('Tipe backup tidak dikenal'),
         };

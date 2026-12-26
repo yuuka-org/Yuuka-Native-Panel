@@ -20,6 +20,41 @@
 #   - Every invocation is appended to the audit log with timestamp, caller
 #     uid and subcommand - never with secret payloads (env values, tokens).
 # ==============================================================================
+
+# --- Penjaga waktu & process group --------------------------------------------
+# Executor (PHP) menghentikan sudo saat timeout-nya habis. sudo hanya
+# meneruskan sinyal ke proses yang ia jalankan (skrip ini), bukan ke anak-
+# anaknya (git, tar, mysqldump, certbot, pm2, ...), yang akan terus hidup
+# sebagai yatim. Karena itu pekerjaan sebenarnya berjalan di bawah `timeout`,
+# yang menjadi pemimpin process group-nya sendiri; proses ini (penjaga)
+# mematikan seluruh group saat menerima TERM/INT/HUP. `timeout` juga memberi
+# batas mutlak bila PHP-nya sendiri mati sebelum sempat menghentikan.
+# Tidak aktif bila stdin terminal (root menjalankan langsung lewat SSH, bisa
+# Ctrl-C) - group latar belakang tidak boleh membaca dari terminal.
+PANEL_EXEC_HARD_LIMIT=3700
+if [[ "${YUUKA_EXEC_GUARDED:-}" != "1" && ! -t 0 ]] && command -v timeout >/dev/null 2>&1; then
+    export YUUKA_EXEC_GUARDED=1
+    exec 3<&0
+    timeout -k 10 "$PANEL_EXEC_HARD_LIMIT" /bin/bash "${BASH_SOURCE[0]}" "$@" <&3 3<&- &
+    _guard_child=$!
+    exec 3<&-
+    _guard_stop() {
+        trap '' TERM INT HUP
+        kill -TERM -- "-${_guard_child}" 2>/dev/null || kill -TERM "$_guard_child" 2>/dev/null || true
+        local _i
+        for _i in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 -- "-${_guard_child}" 2>/dev/null || exit 143
+            sleep 0.5
+        done
+        kill -KILL -- "-${_guard_child}" 2>/dev/null || true
+        exit 143
+    }
+    trap _guard_stop TERM INT HUP
+    _guard_rc=0
+    wait "$_guard_child" || _guard_rc=$?
+    exit "$_guard_rc"
+fi
+
 set -euo pipefail
 umask 027
 # Never run in the caller's directory: tools probed as root below (WP-CLI

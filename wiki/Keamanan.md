@@ -86,9 +86,10 @@ Dari header komentar file itu sendiri (`panel-src/scripts/panel-exec.sh:10-22`) 
 - **Langkah deploy punya batas waktu keras** (`DEPLOY_STEP_TIMEOUT`, 900
   detik): pemasangan dependency (uv/bun), `go build`, dan build command
   berjalan lewat `as_nodeapps_timed` (`timeout -k 15`, mengirim sinyal ke
-  seluruh process group). Timeout di `Executor::run` hanya membatasi
-  pembacaan output (`proc_close()` tetap menunggu), jadi tanpa ini build
-  yang macet menahan proses root dan worker PHP-FPM selamanya.
+  seluruh process group), jadi satu langkah yang macet tidak menghabiskan
+  seluruh jatah waktu deploy. Di atasnya berlaku batas waktu setiap
+  pemanggilan `Executor::run` (lihat
+  [Batas waktu proses](#batas-waktu-proses-executorrun--panel-execsh)).
 - **Build Go ketat:** hanya toolchain yang dipasang admin
   (`GOTOOLCHAIN=local` - baris `toolchain` di `go.mod` tidak mengunduh dan
   menjalankan toolchain lain), tanpa file `go env` user (`GOENV=off` - `go
@@ -137,6 +138,35 @@ Audit log: timestamp, uid, subcommand, status
 
 Lihat [Referensi panel-exec.sh](Panel-Exec-Reference.md) untuk daftar
 lengkap subcommand yang diizinkan lewat jembatan ini.
+
+## Batas waktu proses (`Executor::run` + `panel-exec.sh`)
+
+Setiap pemanggilan punya batas waktu nyata (`$timeoutSeconds`, maks 3600):
+
+- **Sisi PHP (`Executor::run`)**: stdin ditulis dan stdout/stderr dibaca
+  bersamaan lewat `stream_select` (tidak bisa macet saling menunggu walau
+  stderr berisi megabyte), dengan deadline. Saat waktu habis: `SIGTERM` ke
+  sudo, `SIGKILL` 6 detik kemudian bila belum keluar. Hasilnya `ok=false`,
+  `exitCode=124`, `timedOut=true`, pesan "Waktu habis: operasi X dihentikan
+  setelah N detik". Output stdout+stderr dibatasi 256 MiB (proses dihentikan
+  bila lebih). Proses yang sudah selesai tetapi pipanya masih dipegang anak
+  latar belakang tidak ditunggu lebih dari 2 detik. Setiap panggilan
+  dicatat di `storage/logs/executor.log` dengan exit code dan durasinya.
+- **Sisi root (`panel-exec.sh`)**: user `panel` boleh memberi sinyal ke
+  sudo, dan sudo meneruskannya, tetapi hanya ke proses skrip, bukan anak-
+  anaknya (git, tar, mysqldump, certbot, pm2), yang akan terus hidup sebagai
+  root. Karena itu skrip menjalankan dirinya sendiri di bawah `timeout`
+  (pemimpin process group sendiri); proses induknya (penjaga) menangkap
+  `TERM`/`INT`/`HUP` dan mematikan **seluruh group** (`TERM`, lalu `KILL`
+  setelah 5 detik). `timeout` juga memberi batas mutlak 3700 detik bila PHP
+  mati sebelum sempat menghentikan. Penjaga tidak aktif bila stdin adalah
+  terminal (root menjalankan langsung lewat SSH).
+- Pekerjaan yang memang lama berjalan di unit systemd tersendiri, bukan di
+  dalam request: deploy background, tugas runtime (Sistem > PHP/Node/Tools),
+  self-update. Nginx memutus request panel setelah 120 detik
+  (`fastcgi_read_timeout`), tetapi operasi berat yang berjalan di request
+  (backup/restore, dump database, kompres/ekstrak, salin, git clone) diberi
+  batas sampai 600-3600 detik supaya tetap selesai di belakang.
 
 ## Mitigasi php2shell (CVE-2026-109618 / CVE-2026-109619)
 

@@ -73,7 +73,7 @@ final class NineRouterInstallerService
             // "folder sudah ada", that folder was never ours to delete).
             $undo[] = static function () use ($appName): void {
                 try {
-                    Executor::run('fs-remove-nodeapp', [$appName], null, 60);
+                    Executor::run('fs-remove-nodeapp', [$appName], null, 600);
                 } catch (Throwable) {
                     // best-effort rollback only
                 }

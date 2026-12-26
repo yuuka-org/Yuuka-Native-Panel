@@ -398,7 +398,7 @@ final class NodeService
         // supaya PM2 langsung menjalankan kode asli, bukan placeholder.
         $cloned = false;
         if ($gitRepoUrl !== null && $gitRepoUrl !== '') {
-            $clone = Executor::run('git-clone-nodeapp', [$appName, $gitRepoUrl, (string) $gitBranch], null, 120);
+            $clone = Executor::run('git-clone-nodeapp', [$appName, $gitRepoUrl, (string) $gitBranch], null, 900);
             if (!$clone['ok']) {
                 throw new RuntimeException('Gagal clone repository Git: ' . $clone['output']);
             }
@@ -416,7 +416,7 @@ final class NodeService
         $deploy = self::runDeploy($background, $pm2Name, $ecosystem, $nodeVersion, $firstBuild, [], $runtimeArg);
         if (!$deploy['ok']) {
             if ($cloned) {
-                Executor::run('fs-remove-nodeapp', [$appName], null, 30);
+                Executor::run('fs-remove-nodeapp', [$appName], null, 600);
             }
             throw new RuntimeException(($background ? 'Gagal memulai deploy: ' : 'Gagal menjalankan aplikasi via PM2: ') . $deploy['output']);
         }
@@ -964,7 +964,7 @@ final class NodeService
             throw new InvalidArgumentException('Deploy sebelumnya masih berjalan - tunggu sampai selesai');
         }
         $before = self::gitStatus($id)['commit'] ?? null;
-        $result = Executor::run('git-pull-nodeapp', [$app['app_name']], null, 60);
+        $result = Executor::run('git-pull-nodeapp', [$app['app_name']], null, 600);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal git pull: ' . $result['output']);
         }
@@ -1035,7 +1035,7 @@ final class NodeService
         }
 
         if ($deleteFiles) {
-            Executor::run('fs-remove-nodeapp', [$app['app_name']], null, 30);
+            Executor::run('fs-remove-nodeapp', [$app['app_name']], null, 600);
         }
 
         $pdo = Database::app();

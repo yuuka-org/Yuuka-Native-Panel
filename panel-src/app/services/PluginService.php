@@ -107,7 +107,7 @@ final class PluginService
 
     public static function installFromZip(string $zipContent, ?int $userId): array
     {
-        $result = Executor::run('plugin-install-zip', [], $zipContent, 60);
+        $result = Executor::run('plugin-install-zip', [], $zipContent, 300);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal menginstall plugin: ' . $result['output']);
         }
@@ -122,7 +122,7 @@ final class PluginService
         if ($branch !== null && $branch !== '' && !Validator::gitBranch($branch)) {
             throw new InvalidArgumentException('Nama branch tidak valid');
         }
-        $result = Executor::run('plugin-install-git', [$repoUrl, (string) $branch], null, 60);
+        $result = Executor::run('plugin-install-git', [$repoUrl, (string) $branch], null, 300);
         if (!$result['ok']) {
             throw new RuntimeException('Gagal menginstall plugin: ' . $result['output']);
         }

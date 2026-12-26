@@ -8,6 +8,13 @@ level-root. Lihat [Model Keamanan](Keamanan.md) untuk prinsip desainnya.
 Dipanggil dari PHP lewat `Executor::run($subcommand, $args, $stdin,
 $timeout)` → `sudo -n panel-exec.sh <subcommand> [args...]`.
 
+Bila stdin bukan terminal, skrip menjalankan dirinya sendiri lagi di bawah
+`timeout -k 10 3700` (variabel `YUUKA_EXEC_GUARDED=1`; sudo membuang env
+pemanggil, jadi user `panel` tidak bisa melewatinya). Proses induknya
+mematikan seluruh process group saat menerima `TERM`/`INT`/`HUP`, yang
+dikirim `Executor::run` saat timeout. Exit code 124 = batas waktu habis. Detail:
+[Keamanan § Batas waktu proses](Keamanan.md#batas-waktu-proses-executorrun--panel-execsh).
+
 Setiap pemanggilan (sukses maupun ditolak) dicatat ke
 `/opt/server-panel/storage/logs/panel-exec-audit.log`.
 

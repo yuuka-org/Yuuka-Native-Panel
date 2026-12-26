@@ -458,6 +458,16 @@ Build Command aplikasi dengan `go mod tidy`, lalu **Simpan & Redeploy**.
 Pesan `no Go files in ...` berarti package `main` tidak di root folder:
 isi Build Command `go build -o bin/app ./cmd/<nama>`.
 
+## "Waktu habis: operasi X dihentikan setelah N detik"
+
+Operasi itu melewati batas waktunya, jadi panel menghentikannya beserta
+semua proses anaknya (tidak ada proses root yang tertinggal). Biasanya
+penyebabnya jaringan (git clone/pull, certbot, upload/download cloud), PM2
+yang macet, atau data yang sangat besar. Cek durasi panggilan sebelumnya di
+`/opt/server-panel/storage/logs/executor.log` (`t=` dan `timeout=`), lalu
+ulangi lewat SSH bila memang perlu lebih lama, mis. `pm2 kill` sebagai
+`nodeapps` saat PM2 macet, atau `git -C <folder> pull` manual.
+
 ## Panel/website tidak bisa dibuka dari satu IP saja (timeout atau 403)
 
 Kemungkinan besar IP itu diblokir Fail2ban (terlalu sering salah password

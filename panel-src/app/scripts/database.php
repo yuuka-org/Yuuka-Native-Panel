@@ -81,7 +81,7 @@ function db_dump(string $dbName, string $outFile): array
     if (!Validator::dbName($dbName)) {
         throw new InvalidArgumentException('Nama database tidak valid');
     }
-    return Executor::run('mysqldump-db', [$dbName, $outFile], null, 120);
+    return Executor::run('mysqldump-db', [$dbName, $outFile], null, 3600);
 }
 
 function db_restore(string $dbName, string $inFile): array
@@ -89,5 +89,5 @@ function db_restore(string $dbName, string $inFile): array
     if (!Validator::dbName($dbName)) {
         throw new InvalidArgumentException('Nama database tidak valid');
     }
-    return Executor::run('mysql-restore-db', [$dbName, $inFile], null, 120);
+    return Executor::run('mysql-restore-db', [$dbName, $inFile], null, 3600);
 }

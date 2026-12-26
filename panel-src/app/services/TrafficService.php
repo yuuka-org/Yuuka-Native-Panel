@@ -56,7 +56,7 @@ final class TrafficService
 
         self::$lastError = null;
         $counts = [];
-        $result = Executor::run('log-traffic-daily', [$domain], null, 30);
+        $result = Executor::run('log-traffic-daily', [$domain], null, 90);
         if (!$result['ok']) {
             // Jangan di-cache: kegagalan bukan "0 request" dan harus dicoba ulang.
             self::$lastError = trim((string) $result['output']) ?: 'Gagal membaca access log';

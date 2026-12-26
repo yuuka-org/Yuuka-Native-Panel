@@ -92,7 +92,7 @@ final class HermesInstallerService
             // touched a folder that wasn't ours (it refuses non-empty ones).
             $undo[] = static function () use ($appName): void {
                 try {
-                    Executor::run('fs-remove-nodeapp', [$appName], null, 60);
+                    Executor::run('fs-remove-nodeapp', [$appName], null, 600);
                 } catch (Throwable) {
                     // best-effort rollback only
                 }
