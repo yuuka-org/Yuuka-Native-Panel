@@ -72,6 +72,37 @@ Dari header komentar file itu sendiri (`panel-src/scripts/panel-exec.sh:10-22`) 
   - Yang masih butuh root hanya file sistem: vhost/snippet Nginx,
     sertifikat, `/etc/cron.d`, `systemctl`, `certbot`, dan instalasi
     plugin oleh admin.
+- **Tool yang dijalankan sebagai root selalu dari `/`, tanpa konfigurasi
+  project.** `panel-exec.sh` memulai dengan `cd /`, dan pengecekan versi di
+  `modules/tools.sh` / `python.sh` memakai `tools_as_root` (`env -C /`).
+  WP-CLI membaca `wp-cli.yml` dari folder aktif dan opsi `require:` memuat
+  file PHP; Composer memuat plugin project. Dulu `sudo yp tool list` dari
+  dalam folder website menjalankan PHP milik website itu **sebagai root**
+  (terbukti dengan uji `uid=0`). Composer juga memakai `--no-plugins
+  --no-scripts`, WP-CLI `--skip-packages`, Go `GOTOOLCHAIN=local GOENV=off`.
+- **Langkah deploy punya batas waktu keras** (`DEPLOY_STEP_TIMEOUT`, 900
+  detik): pemasangan dependency (uv/bun), `go build`, dan build command
+  berjalan lewat `as_nodeapps_timed` (`timeout -k 15`, mengirim sinyal ke
+  seluruh process group). Timeout di `Executor::run` hanya membatasi
+  pembacaan output (`proc_close()` tetap menunggu), jadi tanpa ini build
+  yang macet menahan proses root dan worker PHP-FPM selamanya.
+- **Build Go ketat:** hanya toolchain yang dipasang admin
+  (`GOTOOLCHAIN=local` - baris `toolchain` di `go.mod` tidak mengunduh dan
+  menjalankan toolchain lain), tanpa file `go env` user (`GOENV=off` - `go
+  env -w GOSUMDB=off` dari kode aplikasi diabaikan), proxy & checksum
+  database resmi dipatok, `GOINSECURE`/`GONOSUMDB`/`GOPRIVATE` dikosongkan.
+- **Lockfile Bun mengikat:** dengan `bun.lock`/`bun.lockb`, deploy memakai
+  `bun install --frozen-lockfile` (Python: `uv sync --frozen` untuk
+  `uv.lock`) - versi dependency tidak bisa berubah diam-diam.
+- **Start command Python/Go/Bun tanpa path absolut** (`/...`, juga setelah
+  `=` atau `:`) dan tanpa `..`: aplikasi hanya menjalankan/menyajikan isi
+  foldernya sendiri. Binary Go harus di dalam folder app dan bukan file
+  `.go`/`go.mod`/`go.sum` (`go build -o` akan menimpanya).
+- **Unduhan runtime diverifikasi sebelum diekstrak:** Go terhadap
+  transparency log `sum.golang.org` (hash `h1:`), Bun & uv dengan SHA-256
+  dari rilis resminya. Semua dipasang milik root; build Python uv milik
+  `nodeapps`, dan root hanya membaca **nama** foldernya (divalidasi regex),
+  tidak pernah menjalankan binary di sana.
 - Sertifikat fallback (self-signed, untuk domain yang sertifikat Let's
   Encrypt-nya belum terbit) memakai `CN=localhost`, bukan nama yang
   mengidentifikasi panel. Sertifikat lama `CN=yuuka-default` dibuat ulang

@@ -512,7 +512,8 @@ Pull (otomatis build & restart), Clone, Backup. Bedanya:
   127.0.0.1 --port $PORT`, `-m gunicorn -w 2 -b 127.0.0.1:$PORT app:app`,
   `-m streamlit run app.py --server.port $PORT`. `$PORT` diganti port
   aplikasi; env `PORT` juga tersedia. `Validator::pythonStartCommand`:
-  tanpa kutip/metakarakter shell, tanpa `..`.
+  tanpa kutip/metakarakter shell, tanpa `..`, tanpa path absolut (juga
+  `--opsi=/...` atau `unix:/...`) - berlaku juga untuk Go & Bun.
 - **Selalu 1 proses fork** (cluster mode PM2 khusus Node.js). Skala lewat
   server-nya sendiri, mis. `gunicorn -w 4`.
 - **Env otomatis**: `PYTHONUNBUFFERED=1` (log langsung tampil di Logs),
@@ -564,7 +565,10 @@ Deploy selama runtime-nya belum terpasang.
   diisi, mis. `go mod tidy`) dulu, lalu `go build -o <binary> .`. Kalau build
   command sendiri berisi `go build` (mis. `go build -o bin/app
   ./cmd/server`), build default dilewati. Cache modul/build di
-  `~nodeapps/go` dan `~nodeapps/.cache/go-build`; `GOFLAGS=-buildvcs=false`.
+  `~nodeapps/go` dan `~nodeapps/.cache/go-build`; `GOFLAGS=-buildvcs=false`,
+  `GOTOOLCHAIN=local` (go.mod yang butuh Go lebih baru → update Go di
+  Sistem > Tools), `GOENV=off`, proxy + `sum.golang.org` dipatok (modul
+  privat via `GOPRIVATE` tidak didukung).
 - `go.sum` sebaiknya ikut di repo; kalau belum ada, deploy gagal dengan
   petunjuk (isi build command `go mod tidy`).
 - App kosong mendapat placeholder `main.go` + `go.mod` (bertanda
@@ -577,7 +581,8 @@ Deploy selama runtime-nya belum terpasang.
 - Start command = argumen untuk `bun`: `index.ts`, `src/index.ts`,
   `run start` (script di `package.json`). PM2 menjalankan
   `/usr/local/bin/bun` (`interpreter: none`). NODE_ENV tetap dipakai.
-- Tiap deploy: `bun install` kalau ada `package.json`, lalu build command
+- Tiap deploy: `bun install` kalau ada `package.json` (`--frozen-lockfile`
+  bila ada `bun.lock`/`bun.lockb` - lockfile yang tidak cocok ditolak), lalu build command
   (mis. `bun run build`) dengan `node_modules/.bin` di PATH.
 - App kosong dengan start `*.ts`/`*.js` mendapat placeholder `Bun.serve`.
 

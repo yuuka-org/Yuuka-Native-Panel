@@ -22,6 +22,11 @@
 # ==============================================================================
 set -euo pipefail
 umask 027
+# Never run in the caller's directory: tools probed as root below (WP-CLI
+# reads wp-cli.yml with `require:` PHP files, Composer loads project
+# plugins, go reads go.mod/toolchain) would otherwise execute whatever
+# a writable current directory contains, as root.
+cd / || exit 1
 
 AUDIT_LOG="/opt/server-panel/storage/logs/panel-exec-audit.log"
 NGINX_AVAILABLE="/etc/nginx/sites-available"
@@ -688,6 +693,19 @@ ecosystem_app_names() {
 # cache all belong to it. uv is a root-owned binary in /usr/local/bin.
 # ---------------------------------------------------------------------------
 # uv as nodeapps, managed Pythons only (see modules/python.sh).
+# Deploy steps that run project-controlled tooling (dependency install,
+# go build, build command) get a hard limit: Executor never kills
+# panel-exec itself (proc_close() waits), so a hung step would otherwise
+# hold a root process and a PHP-FPM worker forever. GNU timeout signals
+# the whole process group (runuser -> bash -> build tool).
+DEPLOY_STEP_TIMEOUT=900
+as_nodeapps_timed() {
+    local rc=0
+    timeout -k 15 "$DEPLOY_STEP_TIMEOUT" runuser -u nodeapps -- bash -lc "umask 002; cd '${NODEAPPS_HOME}' && export NVM_DIR='${NODEAPPS_HOME}/.nvm'; [ -s \"\$NVM_DIR/nvm.sh\" ] && . \"\$NVM_DIR/nvm.sh\"; $*" || rc=$?
+    (( rc == 124 || rc == 137 )) && echo "Dihentikan: melebihi batas waktu ${DEPLOY_STEP_TIMEOUT} detik" >&2
+    return "$rc"
+}
+
 uv_as_nodeapps() {
     as_nodeapps "export UV_PYTHON_PREFERENCE=only-managed UV_NO_PROGRESS=1; $*"
 }
@@ -763,7 +781,7 @@ python_prepare_app() {
         dep_cmd="'${UV_BIN}' pip install --python '${venv}/bin/python' -r pyproject.toml"
     fi
     if [[ -n "$dep_cmd" ]]; then
-        out=$(uv_as_nodeapps "cd '${app_dir}' && ${dep_cmd}" 2>&1) \
+        out=$(as_nodeapps_timed "export UV_PYTHON_PREFERENCE=only-managed UV_NO_PROGRESS=1; cd '${app_dir}' && ${dep_cmd}" 2>&1) \
             || fail "Gagal memasang dependency Python: $(tail -n 8 <<< "$out")"
     fi
 }
@@ -826,8 +844,13 @@ PY_TEMPLATE_EOF
 # --- Go / Bun apps --------------------------------------------------------------
 # Same PM2 machinery as Node.js; the toolchain is the single root-owned system
 # version from Sistem > Tools (modules/tools.sh), used as nodeapps.
+# Strict, reproducible Go environment: only the admin-installed toolchain
+# (GOTOOLCHAIN=local - a go.mod `toolchain` line never downloads and runs
+# another one), no per-user go env file (GOENV=off - `go env -w GOSUMDB=off`
+# written by app code is ignored), official module proxy + checksum
+# database pinned, no insecure/unchecked module patterns.
 go_env() {
-    printf "export PATH='%s':\$PATH GOPATH='%s/go' GOCACHE='%s/.cache/go-build' GOFLAGS=-buildvcs=false; " \
+    printf "export PATH='%s':\$PATH GOPATH='%s/go' GOCACHE='%s/.cache/go-build' GOFLAGS=-buildvcs=false GOTOOLCHAIN=local GOENV=off GOPROXY=https://proxy.golang.org,direct GOSUMDB=sum.golang.org GOINSECURE= GONOSUMDB= GONOSUMCHECK= GONOPROXY= GOPRIVATE=; " \
         "${GO_BIN%/go}" "$NODEAPPS_HOME" "$NODEAPPS_HOME"
 }
 
@@ -913,9 +936,10 @@ go_build_app() {
     [[ "$build_command" =~ (^|[[:space:]])go[[:space:]]+build([[:space:]]|$) ]] && return 0
     [[ -f "${app_dir}/go.mod" ]] \
         || fail "go.mod tidak ditemukan - isi Build Command (mis. go build -o ${GO_APP_BIN} ./cmd/server)"
-    out=$(as_nodeapps "$(go_env)cd '${app_dir}' && mkdir -p -- \"\$(dirname -- '${GO_APP_BIN}')\" && go build -o '${GO_APP_BIN}' ." 2>&1) || {
+    out=$(as_nodeapps_timed "$(go_env)cd '${app_dir}' && mkdir -p -- \"\$(dirname -- '${GO_APP_BIN}')\" && go build -o '${GO_APP_BIN}' ." 2>&1) || {
         local hint=""
         [[ "$out" == *"missing go.sum entry"* ]] && hint=" (sertakan go.sum di project, atau isi Build Command: go mod tidy)"
+        [[ "$out" == *"GOTOOLCHAIN=local"* ]] && hint=" (go.mod butuh Go lebih baru - update Go di Sistem > Tools)"
         fail "go build gagal${hint}: $(tail -n 10 <<< "$out")"
     }
 }
@@ -951,8 +975,15 @@ BUN_TEMPLATE_EOF
         fi
     fi
     if [[ -f "${app_dir}/package.json" ]]; then
-        out=$(as_nodeapps "cd '${app_dir}' && '${BUN_BIN}' install --no-progress" 2>&1) \
-            || fail "bun install gagal: $(tail -n 10 <<< "$out")"
+        # With a lockfile it is authoritative (--frozen-lockfile): what was
+        # tested is what gets installed, never a silently newer dependency.
+        local frozen=""
+        [[ -f "${app_dir}/bun.lock" || -f "${app_dir}/bun.lockb" ]] && frozen="--frozen-lockfile"
+        out=$(as_nodeapps_timed "cd '${app_dir}' && '${BUN_BIN}' install --no-progress ${frozen}" 2>&1) || {
+            local hint=""
+            [[ -n "$frozen" && "$out" == *ockfile* ]] && hint=" (bun.lock tidak cocok dengan package.json - jalankan bun install di lokal lalu commit bun.lock)"
+            fail "bun install gagal${hint}: $(tail -n 10 <<< "$out")"
+        }
     fi
 }
 
@@ -1086,7 +1117,7 @@ TEMPLATE_EOF
     [[ "$runtime" == "go" ]] && py_env="$(go_env)"
     [[ "$runtime" == "bun" ]] && py_env="export PATH='${app_dir}/node_modules/.bin':\$PATH; "
     if [[ -n "$build_command" ]]; then
-        as_nodeapps "${nvm_use}${py_env}cd '${app_dir}' && ${build_command}" \
+        as_nodeapps_timed "${nvm_use}${py_env}cd '${app_dir}' && ${build_command}" \
             || fail "Build command gagal: ${build_command}"
     fi
     [[ "$runtime" == "go" ]] && go_build_app "$app_dir" "$build_command"
@@ -2063,13 +2094,13 @@ op_runtime_status() {
     echo "node_default:${nd%%.*}"
 
     local cv="" wv=""
-    [[ -x /usr/local/bin/composer ]] && cv=$(COMPOSER_ALLOW_SUPERUSER=1 /usr/local/bin/composer --version --no-ansi 2>/dev/null | sed -nE 's/^Composer (version )?([0-9][^ ]*).*/\2/p' | head -1)
-    [[ -x /usr/local/bin/wp ]] && wv=$(/usr/local/bin/wp --version --allow-root 2>/dev/null | sed -nE 's/^WP-CLI ([0-9][^ ]*).*/\1/p' | head -1)
+    [[ -x /usr/local/bin/composer ]] && cv=$(env -C / COMPOSER_ALLOW_SUPERUSER=1 /usr/local/bin/composer --version --no-ansi --no-plugins --no-scripts < /dev/null 2>/dev/null | sed -nE 's/^Composer (version )?([0-9][^ ]*).*/\2/p' | head -1)
+    [[ -x /usr/local/bin/wp ]] && wv=$(env -C / /usr/local/bin/wp --version --allow-root --skip-packages < /dev/null 2>/dev/null | sed -nE 's/^WP-CLI ([0-9][^ ]*).*/\1/p' | head -1)
     echo "tool:composer:${cv}"
     echo "tool:wp-cli:${wv}"
     local gv="" bv=""
-    [[ -x "$GO_BIN" ]] && gv=$("$GO_BIN" env GOVERSION 2>/dev/null | sed -nE 's/^go([0-9][^ ]*).*/\1/p' | head -1)
-    [[ -x "$BUN_BIN" ]] && bv=$("$BUN_BIN" --version 2>/dev/null | head -1)
+    [[ -x "$GO_BIN" ]] && gv=$(env -C / GOTOOLCHAIN=local GOENV=off "$GO_BIN" env GOVERSION < /dev/null 2>/dev/null | sed -nE 's/^go([0-9][^ ]*).*/\1/p' | head -1)
+    [[ -x "$BUN_BIN" ]] && bv=$(env -C / "$BUN_BIN" --version < /dev/null 2>/dev/null | head -1)
     echo "tool:go:${gv}"
     echo "tool:bun:${bv}"
 
@@ -2092,7 +2123,7 @@ op_runtime_status() {
     done
     echo "python_installed:${plist}"
     local uvv=""
-    [[ -x "$UV_BIN" ]] && uvv=$("$UV_BIN" --version 2>/dev/null | awk '{print $2}')
+    [[ -x "$UV_BIN" ]] && uvv=$(env -C / "$UV_BIN" --version < /dev/null 2>/dev/null | awk '{print $2}')
     echo "uv:${uvv}"
     return 0
 }

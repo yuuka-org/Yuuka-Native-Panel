@@ -29,21 +29,30 @@ module_tools_installed() {
 }
 
 # Versi singkat untuk ditampilkan di panel ("2.8.4"), kosong bila belum terpasang.
+# Semua tool di sini dijalankan sebagai ROOT: selalu dari "/" dan tanpa
+# konfigurasi project. WP-CLI membaca wp-cli.yml (opsi `require:` memuat file
+# PHP) dan Composer memuat plugin project dari folder aktif - tanpa ini,
+# `sudo yp tool list` dari dalam folder website menjalankan kode website itu
+# sebagai root. go: hanya toolchain terpasang, tanpa file go env.
+tools_as_root() {
+    env -C / GOTOOLCHAIN=local GOENV=off COMPOSER_ALLOW_SUPERUSER=1 "$@" < /dev/null
+}
+
 module_tools_version() {
     module_tools_installed "$1" || return 0
     case "$1" in
         composer)
-            COMPOSER_ALLOW_SUPERUSER=1 "${TOOLS_BIN_DIR}/composer" --version --no-ansi 2>/dev/null \
+            tools_as_root "${TOOLS_BIN_DIR}/composer" --version --no-ansi --no-plugins --no-scripts 2>/dev/null \
                 | sed -nE 's/^Composer (version )?([0-9][^ ]*).*/\2/p' | head -1
             ;;
         wp-cli)
-            "${TOOLS_BIN_DIR}/wp" --version --allow-root 2>/dev/null | sed -nE 's/^WP-CLI ([0-9][^ ]*).*/\1/p' | head -1
+            tools_as_root "${TOOLS_BIN_DIR}/wp" --version --allow-root --skip-packages 2>/dev/null | sed -nE 's/^WP-CLI ([0-9][^ ]*).*/\1/p' | head -1
             ;;
         go)
-            "${TOOLS_BIN_DIR}/go" env GOVERSION 2>/dev/null | sed -nE 's/^go([0-9][^ ]*).*/\1/p' | head -1
+            tools_as_root "${TOOLS_BIN_DIR}/go" env GOVERSION 2>/dev/null | sed -nE 's/^go([0-9][^ ]*).*/\1/p' | head -1
             ;;
         bun)
-            "${TOOLS_BIN_DIR}/bun" --version 2>/dev/null | head -1
+            tools_as_root "${TOOLS_BIN_DIR}/bun" --version 2>/dev/null | head -1
             ;;
     esac
 }
@@ -79,7 +88,7 @@ module_tools_install_composer() {
         log_error "Checksum installer Composer tidak cocok - dibatalkan"
         return 1
     fi
-    php "${tmp}/composer-setup.php" --quiet --install-dir="$TOOLS_BIN_DIR" --filename=composer || { log_error "Installer Composer gagal"; return 1; }
+    tools_as_root php "${tmp}/composer-setup.php" --quiet --install-dir="$TOOLS_BIN_DIR" --filename=composer || { log_error "Installer Composer gagal"; return 1; }
     chmod 755 "${TOOLS_BIN_DIR}/composer"
 }
 
@@ -91,7 +100,7 @@ module_tools_install_wpcli() {
     trap "rm -rf '${tmp}'" RETURN
 
     curl -fsSL https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o "${tmp}/wp-cli.phar" || { log_error "Gagal mengunduh WP-CLI"; return 1; }
-    php "${tmp}/wp-cli.phar" --info >/dev/null 2>&1 || { log_error "File WP-CLI yang diunduh tidak valid"; return 1; }
+    tools_as_root php "${tmp}/wp-cli.phar" --info --skip-packages >/dev/null 2>&1 || { log_error "File WP-CLI yang diunduh tidak valid"; return 1; }
     install -m 755 "${tmp}/wp-cli.phar" "${TOOLS_BIN_DIR}/wp"
 }
 
@@ -149,7 +158,7 @@ GO_H1_EOF
     # untuk bin/ dan pkg/tool/ saat memasang toolchain.
     chmod -R u=rwX,go=rX "$src"
     find "${src}/bin" "${src}/pkg/tool" -type f -exec chmod 755 {} +
-    "${src}/bin/go" version >/dev/null 2>&1 || { log_error "Binary Go hasil unduhan tidak bisa dijalankan"; return 1; }
+    tools_as_root "${src}/bin/go" version >/dev/null 2>&1 || { log_error "Binary Go hasil unduhan tidak bisa dijalankan"; return 1; }
 
     rm -rf "${TOOLS_GO_ROOT}.new" "${TOOLS_GO_ROOT}.old"
     mv "$src" "${TOOLS_GO_ROOT}.new"
@@ -197,7 +206,7 @@ module_tools_install_bun() {
     unzip -q "${tmp}/bun.zip" -d "${tmp}/x" || { log_error "Gagal mengekstrak Bun"; return 1; }
     [[ -f "${tmp}/x/${asset}/bun" ]] || { log_error "Isi arsip Bun tidak dikenali"; return 1; }
     chmod 755 "${tmp}/x/${asset}/bun"
-    "${tmp}/x/${asset}/bun" --version >/dev/null 2>&1 || { log_error "Binary Bun hasil unduhan tidak bisa dijalankan"; return 1; }
+    tools_as_root "${tmp}/x/${asset}/bun" --version >/dev/null 2>&1 || { log_error "Binary Bun hasil unduhan tidak bisa dijalankan"; return 1; }
     # Symlink lama (mis. bun yang dipasang manual di /root/.bun) diganti
     # file asli - user nodeapps tidak bisa membaca /root.
     rm -f "${TOOLS_BIN_DIR}/bun.new"
@@ -226,7 +235,7 @@ module_tools_update() {
     case "$tool" in
         composer)
             module_tools_composer_env
-            "${TOOLS_BIN_DIR}/composer" self-update --no-interaction --no-ansi 2>&1 \
+            tools_as_root "${TOOLS_BIN_DIR}/composer" self-update --no-interaction --no-ansi --no-plugins --no-scripts 2>&1 \
                 || { log_error "composer self-update gagal"; return 1; }
             ;;
         wp-cli)

@@ -30,7 +30,7 @@ as_uv() {
 
 module_python_uv_version() {
     [[ -x "$PY_UV_BIN" ]] || return 1
-    "$PY_UV_BIN" --version 2>/dev/null | awk '{print $2}'
+    env -C / "$PY_UV_BIN" --version < /dev/null 2>/dev/null | awk '{print $2}'
 }
 
 # Installs (or with "force", replaces) uv from the latest GitHub release.

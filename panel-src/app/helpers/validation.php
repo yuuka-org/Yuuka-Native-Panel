@@ -116,8 +116,12 @@ final class Validator
      */
     public static function pythonStartCommand(string $value): bool
     {
+        // No absolute paths (a word starting with "/" - also after "=" or
+        // ":" as in --directory=/ or unix:/x) and no "..": the app may only
+        // run/serve what is inside its own folder.
         return strlen($value) <= 255 && !str_contains($value, '..')
-            && (bool) preg_match('#^[A-Za-z0-9_./:=,@+$-]+( [A-Za-z0-9_./:=,@+$-]+)*$#', $value);
+            && (bool) preg_match('#^[A-Za-z0-9_./:=,@+$-]+( [A-Za-z0-9_./:=,@+$-]+)*$#', $value)
+            && !preg_match('#(^|[ =:])/#', $value);
     }
 
     /**

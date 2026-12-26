@@ -524,7 +524,7 @@ ExecStart=${ttyd_bin} -i 127.0.0.1 -p ${TERMINAL_PORT} -b /terminal -W -O -a ${b
     --clearenv --setenv HOME ${TERMINAL_WWW_BASE} --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin --setenv TERM xterm-256color --setenv LANG C.UTF-8 \\
     --setenv NVM_DIR ${TERMINAL_NODEAPPS_HOME}/.nvm --setenv NPM_CONFIG_CACHE /tmp/npm-cache --setenv PM2_HOME ${TERMINAL_PM2_HOME} \\
     --setenv UV_PYTHON_INSTALL_DIR ${TERMINAL_NODEAPPS_HOME}/.local/share/uv/python --setenv UV_PYTHON_PREFERENCE only-managed --setenv UV_CACHE_DIR /tmp/uv-cache \\
-    --setenv GOPATH /tmp/go --setenv GOCACHE /tmp/go-cache --setenv GOFLAGS -buildvcs=false --setenv BUN_INSTALL_CACHE_DIR /tmp/bun-cache \\
+    --setenv GOPATH /tmp/go --setenv GOCACHE /tmp/go-cache --setenv GOFLAGS -buildvcs=false --setenv GOTOOLCHAIN local --setenv BUN_INSTALL_CACHE_DIR /tmp/bun-cache \\
     --setenv GIT_CONFIG_COUNT 1 --setenv GIT_CONFIG_KEY_0 safe.directory --setenv GIT_CONFIG_VALUE_0 '*' \\
     bash -c 'if [ -n "\$1" ]; then cd -- "\$1" 2>/dev/null || true; fi; export YP_USER="\$2" YP_HOST="\$3"; if [ -r ${TERMINAL_RCFILE} ]; then exec bash --rcfile ${TERMINAL_RCFILE} -i; fi; [ -s "\$NVM_DIR/nvm.sh" ] && . "\$NVM_DIR/nvm.sh"; exec bash' bash
 Restart=on-failure
