@@ -156,6 +156,64 @@ function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $no
 }
 
 /**
+ * Same deploy as nodejs_pm2_deploy(), but started as a background systemd
+ * unit (panel-exec pm2-deploy-start) - returns as soon as it is scheduled.
+ * Progress / result: nodejs_pm2_deploy_status().
+ */
+function nodejs_pm2_deploy_start(string $pm2Name, string $ecosystemContent, string $nodeVersion = '', ?string $buildCommand = null, array $extraDelete = [], string $runtimeArg = ''): array
+{
+    $extraDelete = array_values(array_filter($extraDelete, static fn ($n): bool => is_string($n) && Validator::appName($n)));
+    $args = [$pm2Name, $nodeVersion, (string) $buildCommand, implode(',', $extraDelete)];
+    if ($runtimeArg !== '') {
+        $args[] = $runtimeArg;
+    }
+    return Executor::run('pm2-deploy-start', $args, $ecosystemContent, 30);
+}
+
+/**
+ * Background deploy state of one app.
+ * @return array{state:string,exit:?int,started:string,finished:string,log:string}
+ *   state: running | success | failed | none (never deployed in background)
+ */
+function nodejs_pm2_deploy_status(string $pm2Name, int $lines = 200): array
+{
+    $out = ['state' => 'none', 'exit' => null, 'started' => '', 'finished' => '', 'log' => ''];
+    if (!Validator::appName($pm2Name)) {
+        return $out;
+    }
+    $result = Executor::run('pm2-deploy-status', [$pm2Name, (string) max(1, min(2000, $lines))], null, 15);
+    if (!$result['ok']) {
+        return $out;
+    }
+    $raw = (string) $result['output'];
+    $pos = strpos($raw, "\n---\n");
+    $head = $pos === false ? $raw : substr($raw, 0, $pos);
+    $out['log'] = $pos === false ? '' : substr($raw, $pos + 5);
+    foreach (explode("\n", $head) as $line) {
+        [$k, $v] = array_pad(explode(':', $line, 2), 2, '');
+        $v = trim($v);
+        if ($k === 'state' && in_array($v, ['running', 'success', 'failed', 'none'], true)) {
+            $out['state'] = $v;
+        } elseif ($k === 'exit' && $v !== '' && ctype_digit($v)) {
+            $out['exit'] = (int) $v;
+        } elseif ($k === 'started' || $k === 'finished') {
+            $out[$k] = $v;
+        }
+    }
+    return $out;
+}
+
+/** @return string[] pm2 names whose background deploy is running right now */
+function nodejs_pm2_deploy_running(): array
+{
+    $result = Executor::run('pm2-deploy-list', [], null, 10);
+    if (!$result['ok']) {
+        return [];
+    }
+    return array_values(array_filter(array_map('trim', explode("\n", (string) $result['output'])), static fn (string $n): bool => Validator::appName($n)));
+}
+
+/**
  * Turns an ecosystem entry built like a Node.js one (script = the start
  * command, args = extra arguments) into a Python one: PM2 runs the app's
  * own venv interpreter directly (interpreter "none"), with the start command

@@ -112,6 +112,62 @@ final class NodeService
         return $buildCommand;
     }
 
+    /**
+     * Deploy sinkron (menunggu selesai) atau di background (unit systemd,
+     * langsung kembali; hasil lewat deployStatus()). Background hanya dipakai
+     * alur UI yang build-nya bisa lama - installer/worker tetap sinkron.
+     *
+     * @param string[] $extraDelete
+     * @return array{ok:bool,output:string}
+     */
+    private static function runDeploy(bool $background, string $pm2Name, string $ecosystem, string $nodeVersion, ?string $buildCommand, array $extraDelete, string $runtimeArg): array
+    {
+        if ($background) {
+            $result = nodejs_pm2_deploy_start($pm2Name, $ecosystem, $nodeVersion, $buildCommand, $extraDelete, $runtimeArg);
+            if ($result['ok']) {
+                self::$deployingCache = null;
+                $_SESSION['deploy_watch'][$pm2Name] = time();
+            }
+            return $result;
+        }
+        return nodejs_pm2_deploy($pm2Name, $ecosystem, $nodeVersion, $buildCommand, $extraDelete, $runtimeArg);
+    }
+
+    /** @var string[]|null */
+    private static ?array $deployingCache = null;
+
+    /** @return string[] pm2 names with a background deploy running now (cached per request) */
+    public static function deployingNames(): array
+    {
+        return self::$deployingCache ??= nodejs_pm2_deploy_running();
+    }
+
+    public static function isDeploying(array $app): bool
+    {
+        return in_array((string) $app['pm2_name'], self::deployingNames(), true);
+    }
+
+    /** @return array{state:string,exit:?int,started:string,finished:string,log:string} */
+    public static function deployStatus(array $app, int $lines = 200): array
+    {
+        return nodejs_pm2_deploy_status((string) $app['pm2_name'], $lines);
+    }
+
+    /**
+     * Apps whose background deploy this browser session started and has not
+     * seen the final result of yet (see partials/deploy_progress.php).
+     * @return string[]
+     */
+    public static function watchedDeploys(): array
+    {
+        return array_keys($_SESSION['deploy_watch'] ?? []);
+    }
+
+    public static function unwatchDeploy(string $pm2Name): void
+    {
+        unset($_SESSION['deploy_watch'][$pm2Name]);
+    }
+
     /** Validasi start command per runtime, pesan error bila tidak valid ('' = valid). */
     private static function startCommandError(string $runtime, string $startCommand): string
     {
@@ -250,7 +306,8 @@ final class NodeService
         ?string $gitRepoUrl = null,
         ?string $gitBranch = null,
         string $runtime = 'node',
-        string $pythonVersion = ''
+        string $pythonVersion = '',
+        bool $background = false
     ): array {
         if (!isset(self::RUNTIMES[$runtime])) {
             throw new InvalidArgumentException('Runtime tidak dikenal');
@@ -353,12 +410,15 @@ final class NodeService
         // `go build .`, which fails for e.g. ./cmd/server layouts).
         $runtimeArg = self::runtimeArg(['runtime' => $runtime, 'python_version' => $pythonVersion]);
         $firstBuild = $cloned && !$isNode && $buildCommand !== null && $buildCommand !== '' ? $buildCommand : null;
-        $deploy = nodejs_pm2_deploy($pm2Name, $ecosystem, $nodeVersion, $firstBuild, [], $runtimeArg);
+        // Background: only *scheduling* can fail here - a build that fails
+        // later leaves the app registered with its deploy log, so it can be
+        // fixed and redeployed instead of starting over.
+        $deploy = self::runDeploy($background, $pm2Name, $ecosystem, $nodeVersion, $firstBuild, [], $runtimeArg);
         if (!$deploy['ok']) {
             if ($cloned) {
                 Executor::run('fs-remove-nodeapp', [$appName], null, 30);
             }
-            throw new RuntimeException('Gagal menjalankan aplikasi via PM2: ' . $deploy['output']);
+            throw new RuntimeException(($background ? 'Gagal memulai deploy: ' : 'Gagal menjalankan aplikasi via PM2: ') . $deploy['output']);
         }
 
         $stmt = $pdo->prepare(
@@ -399,7 +459,7 @@ final class NodeService
         }
 
         $label = $runtime === 'python' ? "Python {$pythonVersion}" : self::RUNTIMES[$runtime];
-        ActivityLog::record($userId, 'nodejs.create', "Aplikasi {$label} dibuat: {$appName} (port {$port})");
+        ActivityLog::record($userId, 'nodejs.create', "Aplikasi {$label} dibuat: {$appName} (port {$port})" . ($background ? ', deploy di background' : ''));
 
         return self::find($id);
     }
@@ -424,11 +484,15 @@ final class NodeService
         string $maxMemoryRestart,
         string $nodeEnv,
         ?int $userId,
-        string $pythonVersion = ''
+        string $pythonVersion = '',
+        bool $background = false
     ): array {
         $app = self::find($id);
         if ($app === null) {
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
+        }
+        if (self::isDeploying($app)) {
+            throw new InvalidArgumentException('Deploy sebelumnya masih berjalan - tunggu sampai selesai');
         }
         $runtime = self::runtimeOf($app);
         $isPython = $runtime === 'python';
@@ -475,15 +539,15 @@ final class NodeService
 
         NodeWorkerService::adoptManualWorkers($app, $userId);
         $updated = self::find($id) ?? $app;
-        $deploy = nodejs_pm2_deploy(
-            $app['pm2_name'], self::buildEcosystem($updated), $nodeVersion, $buildCommand,
+        $deploy = self::runDeploy(
+            $background, $app['pm2_name'], self::buildEcosystem($updated), $nodeVersion, $buildCommand,
             NodeWorkerService::disabledPm2Names($id), self::runtimeArg($updated)
         );
         if (!$deploy['ok']) {
-            throw new RuntimeException('Gagal menerapkan konfigurasi: ' . $deploy['output']);
+            throw new RuntimeException(($background ? 'Konfigurasi tersimpan, tapi deploy gagal dimulai: ' : 'Gagal menerapkan konfigurasi: ') . $deploy['output']);
         }
 
-        ActivityLog::record($userId, 'nodejs.update', "Konfigurasi aplikasi diubah & di-redeploy: {$app['app_name']}");
+        ActivityLog::record($userId, 'nodejs.update', "Konfigurasi aplikasi diubah & di-redeploy" . ($background ? ' (background)' : '') . ": {$app['app_name']}");
 
         return self::find($id);
     }
@@ -704,21 +768,24 @@ final class NodeService
      * @param bool $adoptManual adopt hand-added ecosystem entries first (see
      *                          NodeWorkerService::adoptManualWorkers()).
      */
-    public static function applyEnv(int $id, array $stalePm2Names = [], bool $adoptManual = true): void
+    public static function applyEnv(int $id, array $stalePm2Names = [], bool $adoptManual = true, bool $background = false): void
     {
         $app = self::find($id);
         if ($app === null) {
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
         }
+        if ($background && self::isDeploying($app)) {
+            throw new InvalidArgumentException('Deploy sebelumnya masih berjalan - tunggu sampai selesai');
+        }
         if ($adoptManual) {
             NodeWorkerService::adoptManualWorkers($app);
         }
-        $result = nodejs_pm2_deploy(
-            $app['pm2_name'], self::buildEcosystem($app), (string) $app['node_version'], self::deployBuildCommand($app, null),
+        $result = self::runDeploy(
+            $background, $app['pm2_name'], self::buildEcosystem($app), (string) $app['node_version'], self::deployBuildCommand($app, null),
             array_merge($stalePm2Names, NodeWorkerService::disabledPm2Names($id)), self::runtimeArg($app)
         );
         if (!$result['ok']) {
-            throw new RuntimeException('Gagal menerapkan environment variable: ' . $result['output']);
+            throw new RuntimeException(($background ? 'Gagal memulai deploy: ' : 'Gagal menerapkan environment variable: ') . $result['output']);
         }
     }
 
@@ -885,13 +952,16 @@ final class NodeService
      * Restart. An app the operator stopped stays stopped.
      *
      * @return array{is_git:bool,changed:bool,restart:string,commit?:string,...}
-     *   restart: 'restarted' | 'unchanged' (nothing new pulled) | 'stopped'
+     *   restart: 'restarted' | 'deploying' (background) | 'unchanged' (nothing new pulled) | 'stopped'
      */
-    public static function gitPull(int $id, ?int $userId): array
+    public static function gitPull(int $id, ?int $userId, bool $background = false): array
     {
         $app = self::find($id);
         if ($app === null) {
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
+        }
+        if (self::isDeploying($app)) {
+            throw new InvalidArgumentException('Deploy sebelumnya masih berjalan - tunggu sampai selesai');
         }
         $before = self::gitStatus($id)['commit'] ?? null;
         $result = Executor::run('git-pull-nodeapp', [$app['app_name']], null, 60);
@@ -909,16 +979,16 @@ final class NodeService
             } else {
                 NodeWorkerService::adoptManualWorkers($app, $userId);
                 $current = self::find($id) ?? $app;
-                $deploy = nodejs_pm2_deploy(
-                    $current['pm2_name'], self::buildEcosystem($current), (string) $current['node_version'],
+                $deploy = self::runDeploy(
+                    $background, $current['pm2_name'], self::buildEcosystem($current), (string) $current['node_version'],
                     $current['build_command'] ?: null, NodeWorkerService::disabledPm2Names($id),
                     self::runtimeArg($current)
                 );
                 if (!$deploy['ok']) {
                     ActivityLog::record($userId, 'nodejs.git_pull', "Git pull untuk {$app['app_name']} ({$before} -> " . ($status['commit'] ?? '?') . '), restart gagal');
-                    throw new RuntimeException('Git pull berhasil, tapi build/restart gagal: ' . $deploy['output']);
+                    throw new RuntimeException('Git pull berhasil, tapi build/restart gagal' . ($background ? ' dimulai' : '') . ': ' . $deploy['output']);
                 }
-                $restart = 'restarted';
+                $restart = $background ? 'deploying' : 'restarted';
             }
         }
 
@@ -947,6 +1017,9 @@ final class NodeService
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
         }
 
+        if (self::isDeploying($app)) {
+            throw new InvalidArgumentException('Deploy aplikasi ini masih berjalan - tunggu sampai selesai sebelum menghapus');
+        }
         nodejs_pm2_delete($app['pm2_name']);
         foreach (NodeWorkerService::listForApp($id) as $worker) {
             nodejs_pm2_delete((string) $worker['pm2_name']);

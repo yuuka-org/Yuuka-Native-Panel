@@ -31,9 +31,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             trim((string) ($_POST['max_memory_restart'] ?? '512M')),
             (string) ($_POST['node_env'] ?? 'production'),
             $user['id'],
-            (string) ($_POST['python_version'] ?? '')
+            (string) ($_POST['python_version'] ?? ''),
+            true
         );
-        flash('success', 'Konfigurasi disimpan - aplikasi di-redeploy via PM2.');
+        flash('success', 'Konfigurasi disimpan - redeploy berjalan di background, progresnya tampil di bawah.');
     } catch (InvalidArgumentException|RuntimeException $e) {
         flash('error', $e->getMessage());
     }
@@ -93,6 +94,14 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
 <?php include __DIR__ . '/partials/flash.php'; ?>
 <p class="text-muted small">Port internal: <code><?= e((string) $app['port']) ?></code> - menyimpan perubahan langsung me-redeploy aplikasi via PM2.</p>
 <?php endif; ?>
+
+<?php
+// Deploy terakhir aplikasi ini (live kalau masih berjalan).
+$deployApps = [$app];
+$deployMode = 'app';
+$deployReloadOnSuccess = false;
+include __DIR__ . '/partials/deploy_progress.php';
+?>
 
 <div class="card stat-card">
   <div class="card-body">

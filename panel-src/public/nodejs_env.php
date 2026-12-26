@@ -68,8 +68,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('success', "{$imported} variabel diimpor dari file yang diunggah. Klik Terapkan & Restart agar aktif.");
         } elseif ($action === 'apply') {
             Rbac::require('nodejs.control');
-            NodeService::applyEnv($id);
-            flash('success', 'Environment variable diterapkan dan aplikasi di-restart via PM2.');
+            NodeService::applyEnv($id, [], true, true);
+            flash('success', 'Environment variable diterapkan - redeploy berjalan di background.');
         }
     } catch (InvalidArgumentException|RuntimeException $e) {
         flash('error', $e->getMessage());
@@ -115,6 +115,13 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
   <?php endif; ?>
 </div>
 <?php endif; ?>
+
+<?php
+$deployApps = (in_array((string) $app['pm2_name'], NodeService::watchedDeploys(), true) || NodeService::isDeploying($app)) ? [$app] : [];
+$deployMode = 'watch';
+$deployReloadOnSuccess = false;
+include __DIR__ . '/partials/deploy_progress.php';
+?>
 
 <div class="card stat-card mb-4">
   <div class="card-body p-0">

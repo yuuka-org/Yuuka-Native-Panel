@@ -369,6 +369,39 @@ metadata (lihat [Arsitektur](Arsitektur.md) pilar #2).
   supaya log cluster mode (>1 instances) tidak tercecer ke file terpisah
   per-worker.
 
+### Deploy di background
+
+Build bisa jauh lebih lama dari batas request HTTP (`npm run build`,
+`go build`, `bun install`, `uv sync` pertama kali), yang dulu berakhir 504
+dari Nginx walau proses tetap jalan. Sekarang aksi UI berikut **langsung
+kembali** dan deploy-nya berjalan sebagai unit systemd sementara
+`yuuka-deploy-<app>` (`pm2-deploy-start`):
+
+| Aksi | Halaman |
+|---|---|
+| Tambah Aplikasi (termasuk clone Git + build pertama) | daftar Node.js / Python / Go / Bun |
+| Git Pull (kalau ada commit baru) | daftar aplikasi |
+| Simpan & Redeploy | Settings > Umum |
+| Terapkan & Restart | Environment, Worker |
+
+- **Kartu progres** dengan log live (polling `ajax_deploy_status` tiap 2
+  detik), status Berjalan / Sukses / Gagal, waktu mulai/selesai. Halaman
+  boleh ditutup — deploy tetap jalan di server. Di halaman daftar kartu
+  muncul untuk deploy yang dimulai dari browser itu (hasil akhir tampil
+  sekali, halaman dimuat ulang otomatis setelah sukses); **Settings** selalu
+  menampilkan deploy terakhir aplikasi itu (log dilipat kalau sukses,
+  terbuka kalau gagal). Baris aplikasi di daftar diberi badge **Deploying**.
+- **Satu deploy per aplikasi**: redeploy kedua, deploy sinkron dari tempat
+  lain (worker, installer), dan hapus aplikasi ditolak dengan pesan
+  "masih berjalan" sampai deploy selesai.
+- **Build gagal tidak mematikan versi lama**: PM2 baru disentuh setelah
+  build sukses, jadi aplikasi tetap melayani dengan versi sebelumnya; app
+  baru yang build-nya gagal tetap terdaftar (perbaiki lalu redeploy).
+- Log disimpan di server: `/opt/server-panel/storage/logs/deploy/<app>.log`
+  (+ `<app>.prev.log` deploy sebelumnya), root-only.
+- Installer (9Router, Hermes) dan aksi worker tambah/ubah/hapus tetap
+  deploy sinkron (butuh hasilnya langsung).
+
 ### Log per-run & real-time (`nodejs_logs.php`)
 
 `out_file` dan `error_file` di ecosystem config **sengaja** diarahkan ke

@@ -56,7 +56,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 trim((string) ($_POST['git_repo_url'] ?? '')) ?: null,
                 trim((string) ($_POST['git_branch'] ?? '')) ?: null,
                 $pageRuntime,
-                (string) ($_POST['python_version'] ?? '')
+                (string) ($_POST['python_version'] ?? ''),
+                true
             );
             $sslNote = '';
             if (isset($_POST['auto_ssl']) && !empty($app['domain'])) {
@@ -66,11 +67,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     flash('warning', "Aplikasi dibuat, tapi SSL otomatis gagal: {$sslErr}");
                 }
             }
-            flash('success', "Aplikasi {$app['app_name']} berhasil dijalankan via PM2 (port {$port}).{$sslNote}");
+            flash('success', "Aplikasi {$app['app_name']} dibuat (port {$port}), deploy berjalan di background - lihat progresnya di bawah.{$sslNote}");
         } elseif ($action === 'git_pull') {
             Rbac::require('nodejs.control');
-            $pull = NodeService::gitPull((int) $_POST['id'], $user['id']);
-            if ($pull['restart'] === 'restarted') {
+            $pull = NodeService::gitPull((int) $_POST['id'], $user['id'], true);
+            if ($pull['restart'] === 'deploying') {
+                flash('success', 'Berhasil git pull (' . ($pull['commit'] ?? '') . '). Build & restart berjalan di background - lihat progresnya di bawah.');
+            } elseif ($pull['restart'] === 'restarted') {
                 flash('success', 'Berhasil git pull (' . ($pull['commit'] ?? '') . '). Aplikasi sudah di-build ulang & di-restart.');
             } elseif ($pull['restart'] === 'stopped') {
                 flash('success', 'Berhasil git pull (' . ($pull['commit'] ?? '') . '). Aplikasi sedang di-Stop, jadi tidak di-restart - Start untuk menjalankan versi baru.');
@@ -151,6 +154,22 @@ include __DIR__ . '/partials/header.php';
   </div>
 </div>
 
+<?php
+// Deploy background yang dimulai dari browser ini (buat app / git pull).
+$deployApps = [];
+foreach (NodeService::watchedDeploys() as $watchedName) {
+    $watchedApp = NodeService::findByPm2Name($watchedName);
+    if ($watchedApp === null) {
+        NodeService::unwatchDeploy($watchedName);
+    } elseif (NodeService::runtimeOf($watchedApp) === $pageRuntime) {
+        $deployApps[] = $watchedApp;
+    }
+}
+$deployMode = 'watch';
+$deployReloadOnSuccess = true;
+include __DIR__ . '/partials/deploy_progress.php';
+?>
+
 <div class="card stat-card mb-4" id="nodejsManagedTable" data-refresh-url="/ajax_pm2" data-refresh-interval="3000">
   <div class="card-header bg-white fw-semibold">Managed by Panel</div>
   <div class="card-body p-0">
@@ -167,6 +186,7 @@ include __DIR__ . '/partials/header.php';
           <tr data-app-row="<?= (int) $m['id'] ?>">
             <td>
               <strong><?= e($m['app_name']) ?></strong> <span class="text-muted">[<?= e(NodeService::runtimeLabel($m)) ?>]</span>
+              <?php if (NodeService::isDeploying($m)): ?><span class="badge text-bg-primary ms-1" title="Deploy berjalan di background"><span class="spinner-border spinner-border-sm me-1" style="width:.6rem;height:.6rem"></span>Deploying</span><?php endif; ?>
               <div class="small mt-1">
                 <?php if ($m['domain']): ?>
                   <a href="http://<?= e($m['domain']) ?>" target="_blank"><?= e($m['domain']) ?></a>

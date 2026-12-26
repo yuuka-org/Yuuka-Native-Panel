@@ -433,6 +433,21 @@ Dependency hanya dipasang dari `uv.lock`, `requirements.txt`, atau
 Git Pull kalau file itu datang dari repo). Kalau pesan deploy menyebut
 `Python 3.x belum terpasang`, tambahkan versinya di **Sistem > Python**.
 
+## Deploy background: status "Berjalan" terus / "Gagal (terhenti sebelum selesai)"
+
+Cek unit dan log-nya di server:
+
+```bash
+systemctl status yuuka-deploy-<app>
+sudo tail -n 100 /opt/server-panel/storage/logs/deploy/<app>.log
+```
+
+"Terhenti sebelum selesai" berarti log tidak punya baris `selesai
+(exit=...)`: unit dihentikan (batas 3600 detik, server reboot, atau
+`systemctl stop`). Satu langkah (install dependency, build) dibatasi 900
+detik. Menghentikan deploy yang macet: `systemctl stop yuuka-deploy-<app>`,
+lalu redeploy dari panel.
+
 ## Aplikasi Go: `go build gagal ... missing go.sum entry`
 
 **Penyebab:** `go.mod` mendeklarasikan dependency tapi `go.sum` belum ada

@@ -45,8 +45,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 flash('success', 'Diimpor dari ecosystem.config.cjs: ' . implode(', ', $adopted) . '.');
             }
         } elseif ($action === 'apply') {
-            NodeService::applyEnv($id);
-            flash('success', 'ecosystem.config.cjs digenerate ulang; aplikasi & semua worker di-restart.');
+            NodeService::applyEnv($id, [], true, true);
+            flash('success', 'ecosystem.config.cjs digenerate ulang - redeploy aplikasi & semua worker berjalan di background.');
         }
     } catch (InvalidArgumentException|RuntimeException $e) {
         flash('error', $e->getMessage());
@@ -151,6 +151,13 @@ $workerFields = static function (?array $w) use ($app): void {
 <?php else: ?>
 <?php include __DIR__ . '/partials/flash.php'; ?>
 <?php endif; ?>
+
+<?php
+$deployApps = (in_array((string) $app['pm2_name'], NodeService::watchedDeploys(), true) || NodeService::isDeploying($app)) ? [$app] : [];
+$deployMode = 'watch';
+$deployReloadOnSuccess = true;
+include __DIR__ . '/partials/deploy_progress.php';
+?>
 
 <?php if ($canControl): ?>
 <div class="d-flex flex-wrap gap-2 mb-3">

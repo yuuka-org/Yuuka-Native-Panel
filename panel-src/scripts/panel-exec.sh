@@ -56,6 +56,9 @@ ACME_WEBROOT="/var/www/_letsencrypt"
 INSTALLER_DIR="/opt/yuuka-installer"
 SELF_UPDATE_LOG="/opt/server-panel/storage/logs/self-update.log"
 RUNTIME_TASK_LOG="/opt/server-panel/storage/logs/runtime-task.log"
+# Deploy di background (pm2-deploy-start): job root-only + satu log per app.
+DEPLOY_JOB_DIR="/opt/server-panel/storage/deploy-jobs"
+DEPLOY_LOG_DIR="/opt/server-panel/storage/logs/deploy"
 PANEL_SSL_APPLY_LOG="/opt/server-panel/storage/logs/ssl-apply.log"
 # Mirrors modules/panel.sh's PANEL_ROOT/PANEL_POOL_SOCK exactly - this
 # script is standalone (not sourced from modules/panel.sh), so these are
@@ -1001,6 +1004,12 @@ op_pm2_deploy() {
     [[ "$runtime" =~ $RE_PY_VERSION ]] && py_version="$runtime"
     local app_dir="${NODEAPPS_BASE}/${app}"
     require_path_within "$app_dir" "$NODEAPPS_BASE" >/dev/null
+    # Deploy lewat panel (sudo) tidak boleh menimpa deploy background yang
+    # sedang jalan untuk app yang sama; job background-nya sendiri berjalan
+    # tanpa sudo (unit systemd) sehingga lolos pengecekan ini.
+    if [[ -n "${SUDO_USER:-}" ]] && deploy_running "$app"; then
+        fail "Deploy ${app} masih berjalan di background - tunggu sampai selesai"
+    fi
 
     [[ -L "$app_dir" ]] && fail "Folder aplikasi adalah symlink, ditolak"
     ensure_site_root_dir "$app_dir" nodeapps
@@ -1168,6 +1177,141 @@ TEMPLATE_EOF
     as_nodeapps "PM2_BIN=\$(command -v pm2); ${nvm_use}\"\${PM2_BIN:?pm2 tidak ditemukan di PATH}\" start '${app_dir}/ecosystem.config.cjs' --update-env"
     as_nodeapps "pm2 save"
     echo "OK: ${app} deployed via PM2"
+}
+
+# ---------------------------------------------------------------------------
+# Deploy di background
+# ---------------------------------------------------------------------------
+# Build (npm/go/bun/uv) bisa jauh lebih lama dari batas request HTTP - deploy
+# yang dipicu dari UI dijalankan sebagai unit systemd sementara
+# "yuuka-deploy-<app>" (nama unit tetap = kunci: satu deploy per app), dengan
+# langkah persis sama dengan pm2-deploy (build tetap sebagai nodeapps).
+#   - Argumen divalidasi di sini lalu disimpan ke file root-only (NUL-separated);
+#     tidak pernah disisipkan ke string shell / command line unit.
+#   - ProtectSystem=full = sandbox yang sama dengan PHP-FPM panel, tempat
+#     pm2-deploy biasa berjalan.
+#   - KillMode=process: kalau daemon PM2 nodeapps kebetulan baru dinyalakan
+#     dari deploy ini, ia tidak ikut dimatikan saat unit selesai.
+deploy_unit() {
+    printf 'yuuka-deploy-%s.service' "$1"
+}
+
+deploy_running() {
+    local st
+    st=$(systemctl is-active "$(deploy_unit "$1")" 2>/dev/null) || true
+    [[ "$st" == "active" || "$st" == "activating" || "$st" == "reloading" ]]
+}
+
+deploy_validate_args() {
+    local app="$1" node_version="$2" build_command="$3" extra_delete="$4" runtime="$5" name
+    require_match "$app" "$RE_APPNAME" "appname"
+    [[ -z "$runtime" ]] || require_match "$runtime" "$RE_DEPLOY_RUNTIME" "runtime"
+    [[ -z "$build_command" ]] || require_match "$build_command" "$RE_BUILD_COMMAND" "build command"
+    if [[ -n "$node_version" && "$node_version" != "unknown" ]]; then
+        require_match "$node_version" "$RE_NODE_VERSION" "node_version"
+    fi
+    if [[ -n "$extra_delete" ]]; then
+        for name in ${extra_delete//,/ }; do
+            require_match "$name" "$RE_APPNAME" "nama proses"
+        done
+    fi
+    require_path_within "${NODEAPPS_BASE}/${app}" "$NODEAPPS_BASE" >/dev/null
+}
+
+op_pm2_deploy_start() {
+    local app="${1:-}" node_version="${2:-}" build_command="${3:-}" extra_delete="${4:-}" runtime="${5:-}"
+    deploy_validate_args "$app" "$node_version" "$build_command" "$extra_delete" "$runtime"
+    command -v systemd-run >/dev/null 2>&1 || fail "systemd-run tidak tersedia"
+
+    install -d -m 700 -o root -g root "$DEPLOY_JOB_DIR" "$DEPLOY_LOG_DIR"
+    exec 9>"${DEPLOY_JOB_DIR}/${app}.lock"
+    flock -n 9 || fail "Deploy ${app} sedang dijadwalkan, coba lagi sebentar"
+    deploy_running "$app" && fail "Deploy ${app} masih berjalan - tunggu sampai selesai"
+
+    local eco="${DEPLOY_JOB_DIR}/${app}.eco" args="${DEPLOY_JOB_DIR}/${app}.args" log="${DEPLOY_LOG_DIR}/${app}.log"
+    rm -f -- "$eco" "$args"
+    ( umask 077; cat > "$eco" )
+    [[ -s "$eco" ]] || { rm -f -- "$eco"; fail "Ecosystem config kosong"; }
+    ( umask 077; printf '%s\0' "$node_version" "$build_command" "$extra_delete" "$runtime" > "$args" )
+    [[ -f "$log" ]] && mv -f -- "$log" "${DEPLOY_LOG_DIR}/${app}.prev.log"
+    ( umask 077; : > "$log" )
+
+    local self
+    self=$(readlink -f -- "${BASH_SOURCE[0]}")
+    systemctl reset-failed "$(deploy_unit "$app")" >/dev/null 2>&1 || true
+    if ! systemd-run --unit="$(deploy_unit "$app")" --collect --quiet \
+        --description="Yuuka Panel: deploy ${app}" \
+        -p KillMode=process -p RuntimeMaxSec=3600 -p ProtectSystem=full \
+        -- /bin/bash "$self" pm2-deploy-job "$app" < /dev/null > /dev/null 2>&1 9>&-; then
+        rm -f -- "$eco" "$args"
+        echo "=== $(date -Iseconds) gagal dijadwalkan ===" >> "$log"
+        fail "Gagal menjadwalkan deploy di background"
+    fi
+    echo "OK: deploy ${app} dimulai di background"
+}
+
+# Dijalankan HANYA oleh unit dari op_pm2_deploy_start (root, tanpa sudo).
+op_pm2_deploy_job() {
+    local app="${1:-}"
+    [[ -z "${SUDO_USER:-}" && "$EUID" -eq 0 ]] || fail "pm2-deploy-job hanya dijalankan oleh unit deploy background"
+    require_match "$app" "$RE_APPNAME" "appname"
+    local eco="${DEPLOY_JOB_DIR}/${app}.eco" args="${DEPLOY_JOB_DIR}/${app}.args" log="${DEPLOY_LOG_DIR}/${app}.log"
+    [[ -f "$eco" && -f "$args" && ! -L "$eco" && ! -L "$args" ]] || fail "Job deploy ${app} tidak ditemukan"
+
+    local -a a=()
+    mapfile -d '' -t a < "$args"
+    rm -f -- "$args"
+    exec >> "$log" 2>&1
+    echo "=== $(date -Iseconds) deploy ${app} dimulai ==="
+    # Bukan "( ... ) || rc=$?": bash mematikan errexit di dalam subshell yang
+    # status keluarnya diuji, sehingga langkah yang gagal tidak lagi
+    # menghentikan deploy. set +e hanya di shell induk, subshell tetap -e.
+    local rc
+    set +e
+    ( set -e; op_pm2_deploy "$app" "${a[0]:-}" "${a[1]:-}" "${a[2]:-}" "${a[3]:-}" < "$eco" )
+    rc=$?
+    set -e
+    rm -f -- "$eco"
+    echo "=== $(date -Iseconds) selesai (exit=${rc}) ==="
+    audit "pm2-deploy-job" "${app}:exit=${rc}"
+    return "$rc"
+}
+
+# state:running|success|failed|none, exit:, started:, finished:, lalu "---" + log.
+op_pm2_deploy_status() {
+    local app="${1:-}" lines="${2:-200}"
+    require_match "$app" "$RE_APPNAME" "appname"
+    [[ "$lines" =~ ^[0-9]{1,4}$ ]] && (( lines >= 1 && lines <= 2000 )) || lines=200
+    local log="${DEPLOY_LOG_DIR}/${app}.log" state="none" code="" started="" finished="" end_line=""
+    if deploy_running "$app"; then
+        state="running"
+    elif [[ -s "$log" ]]; then
+        end_line=$(grep -a '^=== .* selesai (exit=[0-9]*) ===$' "$log" | tail -n 1) || true
+        if [[ "$end_line" =~ exit=([0-9]+) ]]; then
+            code="${BASH_REMATCH[1]}"
+            [[ "$code" == "0" ]] && state="success" || state="failed"
+        else
+            state="failed" # dihentikan (timeout / reboot / gagal dijadwalkan)
+        fi
+    fi
+    if [[ -s "$log" ]]; then
+        started=$(grep -a -m1 '^=== .* dimulai ===$' "$log" | awk '{print $2}') || true
+        [[ -n "$end_line" ]] && finished=$(awk '{print $2}' <<<"$end_line")
+    fi
+    echo "state:${state}"
+    echo "exit:${code}"
+    echo "started:${started}"
+    echo "finished:${finished}"
+    echo "---"
+    [[ -f "$log" ]] && tail -n "$lines" -- "$log"
+    return 0
+}
+
+# Nama app yang deploy background-nya sedang berjalan, satu per baris.
+op_pm2_deploy_list() {
+    systemctl list-units --type=service --state=active,activating --no-legend --plain 'yuuka-deploy-*' 2>/dev/null \
+        | awk '{print $1}' | sed -n 's/^yuuka-deploy-\([a-zA-Z0-9_-]*\)\.service$/\1/p'
+    return 0
 }
 
 # JSON array of the apps[] entries currently in an app's
@@ -4262,6 +4406,10 @@ case "$SUBCOMMAND" in
     nginx-delete-htpasswd)        op_nginx_delete_htpasswd "$@" ;;
     panel-security-entrance-set)  op_panel_security_entrance_set "$@" ;;
     pm2-deploy)            op_pm2_deploy "$@" ;;
+    pm2-deploy-start)      op_pm2_deploy_start "$@" ;;
+    pm2-deploy-job)        op_pm2_deploy_job "$@" ;;
+    pm2-deploy-status)     op_pm2_deploy_status "$@" ;;
+    pm2-deploy-list)       op_pm2_deploy_list ;;
     pm2-ecosystem-read)    op_pm2_ecosystem_read "$@" ;;
     pm2-start)             op_pm2_start "$@" ;;
     pm2-stop)              op_pm2_stop "$@" ;;
