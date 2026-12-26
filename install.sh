@@ -33,6 +33,8 @@ source "${SCRIPT_DIR}/modules/nginx.sh"
 source "${SCRIPT_DIR}/modules/php.sh"
 # shellcheck source=modules/nodejs.sh
 source "${SCRIPT_DIR}/modules/nodejs.sh"
+# shellcheck source=modules/python.sh
+source "${SCRIPT_DIR}/modules/python.sh"
 # shellcheck source=modules/phpmyadmin.sh
 source "${SCRIPT_DIR}/modules/phpmyadmin.sh"
 # shellcheck source=modules/ssl.sh
@@ -109,6 +111,8 @@ main() {
     print_section "7. Node.js + NVM + PM2 - 1 versi awal, versi lain bisa ditambah dari panel"
     step_progress
     module_nodejs_run_all
+    # Python apps run in the same PM2 daemon as Node.js apps (user nodeapps).
+    module_python_run_all || log_warn "Python (uv) belum terpasang - aplikasi Python belum bisa dibuat. Bisa dicoba lagi: sudo yp python add ${PYTHON_INITIAL_VERSION}"
 
     print_section "8. phpMyAdmin"
     step_progress
@@ -190,6 +194,7 @@ print_summary() {
     echo ""
     echo -e "  ${C_BOLD}PHP versions${C_RESET}    : ${PHP_INSTALLED_VERSIONS[*]:-none} (default: ${PHP_DEFAULT_VERSION:-N/A})"
     echo -e "  ${C_BOLD}Node.js${C_RESET}         : $(module_nodejs_installed_majors | paste -sd' ' -) via NVM (default: ${NODE_DEFAULT_VERSION:-N/A}), dikelola PM2 (user: nodeapps)"
+    echo -e "  ${C_BOLD}Python${C_RESET}          : $(module_python_installed_minors | paste -sd' ' -) via uv (venv per aplikasi, dikelola PM2)"
     echo -e "  ${C_DIM}Tambah/ganti versi PHP & Node.js, update, dan pasang Composer/WP-CLI: panel > Sistem (atau 'sudo yp php|node|tool ...').${C_RESET}"
     echo -e "  ${C_BOLD}Deployment mode${C_RESET} : ${PANEL_DEPLOYMENT_MODE}"
     echo ""

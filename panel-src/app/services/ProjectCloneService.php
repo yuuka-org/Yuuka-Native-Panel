@@ -45,7 +45,7 @@ final class ProjectCloneService
             throw new InvalidArgumentException('Sumber tidak ditemukan');
         }
         $t = $targets[$srcKey];
-        $skip = ['node_modules', '.git', '.env', 'ecosystem.config.cjs', '.trash'];
+        $skip = ['node_modules', '.venv', '__pycache__', '.git', '.env', 'ecosystem.config.cjs', '.trash'];
         $out = [];
         foreach (FileManagerService::listDir($t['kind'], $t['dir'], '') as $e) {
             if (!in_array($e['name'], $skip, true)) {

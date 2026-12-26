@@ -437,6 +437,16 @@ __yp_runtime() {
     elif [ -n "$node" ]; then
         __YP_RT="${__YP_RT:+$__YP_RT · }node $node belum terpasang - pakai default"
     fi
+    # Python: the project's virtualenv (.venv, made by the panel with uv) is
+    # active automatically - python/pip/gunicorn/... are the app's own.
+    unset VIRTUAL_ENV
+    if [ -n "$root" ] && [ -x "$root/.venv/bin/python" ]; then
+        local pyv=""
+        pyv="$(sed -n 's/^version_info *= *\([0-9]*\.[0-9]*\).*/\1/p; s/^version *= *\([0-9]*\.[0-9]*\).*/\1/p' "$root/.venv/pyvenv.cfg" 2>/dev/null | head -n 1)"
+        path="$root/.venv/bin:$path"
+        export VIRTUAL_ENV="$root/.venv"
+        __YP_RT="${__YP_RT:+$__YP_RT · }py ${pyv:-venv}"
+    fi
     export PATH="$path"
     hash -r
 }
@@ -499,12 +509,14 @@ ExecStart=${ttyd_bin} -i 127.0.0.1 -p ${TERMINAL_PORT} -b /terminal -W -O -a ${b
     --ro-bind-try /lib64 /lib64 --ro-bind /etc /etc \\
     --ro-bind-try /run/systemd/resolve /run/systemd/resolve \\
     --ro-bind-try ${TERMINAL_NODEAPPS_HOME}/.nvm ${TERMINAL_NODEAPPS_HOME}/.nvm \\
+    --ro-bind-try ${TERMINAL_NODEAPPS_HOME}/.local/share/uv/python ${TERMINAL_NODEAPPS_HOME}/.local/share/uv/python \\
     --bind-try ${TERMINAL_PM2_HOME} ${TERMINAL_PM2_HOME} \\
     --bind ${TERMINAL_WWW_BASE} ${TERMINAL_WWW_BASE} --bind ${TERMINAL_NODEAPPS_BASE} ${TERMINAL_NODEAPPS_BASE} \\
     --proc /proc --dev /dev --tmpfs /tmp --chdir ${TERMINAL_WWW_BASE} \\
     --unshare-all --share-net --die-with-parent \\
     --clearenv --setenv HOME ${TERMINAL_WWW_BASE} --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin --setenv TERM xterm-256color --setenv LANG C.UTF-8 \\
     --setenv NVM_DIR ${TERMINAL_NODEAPPS_HOME}/.nvm --setenv NPM_CONFIG_CACHE /tmp/npm-cache --setenv PM2_HOME ${TERMINAL_PM2_HOME} \\
+    --setenv UV_PYTHON_INSTALL_DIR ${TERMINAL_NODEAPPS_HOME}/.local/share/uv/python --setenv UV_PYTHON_PREFERENCE only-managed --setenv UV_CACHE_DIR /tmp/uv-cache \\
     --setenv GIT_CONFIG_COUNT 1 --setenv GIT_CONFIG_KEY_0 safe.directory --setenv GIT_CONFIG_VALUE_0 '*' \\
     bash -c 'if [ -n "\$1" ]; then cd -- "\$1" 2>/dev/null || true; fi; export YP_USER="\$2" YP_HOST="\$3"; if [ -r ${TERMINAL_RCFILE} ]; then exec bash --rcfile ${TERMINAL_RCFILE} -i; fi; [ -s "\$NVM_DIR/nvm.sh" ] && . "\$NVM_DIR/nvm.sh"; exec bash' bash
 Restart=on-failure

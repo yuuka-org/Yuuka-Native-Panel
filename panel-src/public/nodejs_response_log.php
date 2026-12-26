@@ -77,7 +77,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
     <h4 class="fw-bold mb-0">Response Log: <?= e($app['app_name']) ?></h4>
     <p class="text-muted mb-0">Access Log &amp; Error Log Nginx per domain (reverse proxy ke aplikasi). Log output aplikasi Node.js sendiri ada di tab Logs.</p>
   </div>
-  <a href="/nodejs" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+  <a href="<?= NodeService::isPython($app) ? '/python' : '/nodejs' ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
 </div>
 <?php else: ?>
 <?php include __DIR__ . '/partials/flash.php'; ?>

@@ -87,7 +87,7 @@ $workerFields = static function (?array $w) use ($app): void {
       </div>
       <div class="col-md-6">
         <label class="form-label small mb-1">Script (relatif ke folder app)</label>
-        <input type="text" name="script" class="form-control form-control-sm" placeholder="src/worker.js" required value="<?= e($v('script')) ?>">
+        <input type="text" name="script" class="form-control form-control-sm" placeholder="<?= NodeService::isPython($app) ? 'worker.py (atau -m, argumen: celery -A proj worker)' : 'src/worker.js' ?>" required value="<?= e($v('script')) ?>">
       </div>
       <div class="col-md-6">
         <label class="form-label small mb-1">Argumen (opsional)</label>
@@ -146,7 +146,7 @@ $workerFields = static function (?array $w) use ($app): void {
     <h4 class="fw-bold mb-0">Worker: <?= e($app['app_name']) ?></h4>
     <p class="text-muted mb-0">Proses PM2 tambahan (queue worker, scheduler, dst.) yang ikut digenerate ke <code>ecosystem.config.cjs</code> dan ikut start/stop/restart bersama aplikasi.</p>
   </div>
-  <a href="/nodejs" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+  <a href="<?= NodeService::isPython($app) ? '/python' : '/nodejs' ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
 </div>
 <?php else: ?>
 <?php include __DIR__ . '/partials/flash.php'; ?>

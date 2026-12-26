@@ -58,6 +58,8 @@ source "${SCRIPT_DIR}/modules/openssl.sh"
 source "${SCRIPT_DIR}/modules/nginx.sh"
 # shellcheck source=modules/php.sh
 source "${SCRIPT_DIR}/modules/php.sh"
+# shellcheck source=modules/python.sh
+source "${SCRIPT_DIR}/modules/python.sh"
 # shellcheck source=modules/phpmyadmin.sh
 source "${SCRIPT_DIR}/modules/phpmyadmin.sh"
 # shellcheck source=modules/ssl.sh
@@ -95,6 +97,13 @@ module_nginx_run_all
 # 3.5 (system OpenSSL untouched) whenever either has a new version.
 module_openssl_run_all || log_warn "Nginx + OpenSSL 3.5 gagal/dilewati - Nginx tetap memakai binary sebelumnya, cek log di atas. Bisa dicoba lagi: sudo yp custom-build openssl"
 module_php_run_all
+# Python apps (uv + one managed Python) on servers installed before Python
+# support. Idempotent; never asks during an update.
+NONINTERACTIVE=1 module_python_run_all \
+    || log_warn "Python (uv) belum terpasang - aplikasi Python belum bisa dibuat. Bisa dicoba lagi: sudo yp python add ${PYTHON_INITIAL_VERSION}"
+if command_exists yp; then
+    yp php sync >/dev/null 2>&1 || true
+fi
 
 # phpMyAdmin: only rebuild if it was actually set up before, and only in
 # whichever access mode is already live - detected straight from the

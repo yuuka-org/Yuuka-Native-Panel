@@ -5,6 +5,10 @@ Auth::requireLogin();
 Rbac::require('nodejs.view');
 
 $user = Auth::user();
+// Same page for Node.js and Python apps - public/python.php sets the runtime.
+$pageRuntime = defined('YP_APP_RUNTIME') ? (string) YP_APP_RUNTIME : 'node';
+$isPyPage = $pageRuntime === 'python';
+$selfUrl = $isPyPage ? '/python' : '/nodejs';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     Csrf::validateRequest();
@@ -44,7 +48,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $user['id'],
                 'default',
                 trim((string) ($_POST['git_repo_url'] ?? '')) ?: null,
-                trim((string) ($_POST['git_branch'] ?? '')) ?: null
+                trim((string) ($_POST['git_branch'] ?? '')) ?: null,
+                $isPyPage ? 'python' : 'node',
+                (string) ($_POST['python_version'] ?? '')
             );
             $sslNote = '';
             if (isset($_POST['auto_ssl']) && !empty($app['domain'])) {
@@ -89,28 +95,39 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (InvalidArgumentException|RuntimeException $e) {
         flash('error', $e->getMessage());
     }
-    redirect('/nodejs');
+    redirect($selfUrl);
 }
 
 $status = NodeService::combinedStatus();
+$status['managed'] = array_values(array_filter(
+    $status['managed'],
+    static fn (array $i): bool => NodeService::isPython($i['meta']) === $isPyPage
+));
+if ($isPyPage) {
+    $status['unmanaged'] = []; // listed (and imported) on the Node.js page
+}
 $nodeVersions = NodeService::allowedNodeVersions();
+$pythonVersions = NodeService::allowedPythonVersions();
 $cloneTargets = ProjectCloneService::targets();
 
-$pageTitle = 'Node.js Applications';
+$pageTitle = $isPyPage ? 'Python Applications' : 'Node.js Applications';
 include __DIR__ . '/partials/header.php';
 ?>
 
 <?php if (Rbac::can($user['role'], 'website.view')): ?>
 <div class="btn-group mb-3 subnav">
   <a href="/websites" class="btn btn-sm btn-outline-secondary"><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/php.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">PHP</a>
-  <a href="/nodejs" class="btn btn-sm btn-primary" aria-current="page"><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/nodedotjs.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Node.js</a>
+  <a href="/nodejs" class="btn btn-sm <?= $isPyPage ? 'btn-outline-secondary' : 'btn-primary' ?>" <?= $isPyPage ? '' : 'aria-current="page"' ?>><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/nodedotjs.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Node.js</a>
+  <a href="/python" class="btn btn-sm <?= $isPyPage ? 'btn-primary' : 'btn-outline-secondary' ?>" <?= $isPyPage ? 'aria-current="page"' : '' ?>><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/python.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Python</a>
 </div>
 <?php endif; ?>
 
 <div class="d-flex justify-content-between align-items-center mb-4">
   <div>
-    <h4 class="fw-bold mb-0">Node.js Applications</h4>
-    <p class="text-muted mb-0">Dikelola sepenuhnya melalui PM2 (sumber status: <code>pm2 jlist</code>)</p>
+    <h4 class="fw-bold mb-0"><?= $isPyPage ? 'Python Applications' : 'Node.js Applications' ?></h4>
+    <p class="text-muted mb-0"><?= $isPyPage
+        ? 'Virtualenv per aplikasi (uv), dijalankan &amp; dipantau PM2 seperti aplikasi Node.js'
+        : 'Dikelola sepenuhnya melalui PM2 (sumber status: <code>pm2 jlist</code>)' ?></p>
   </div>
   <div class="d-flex gap-2">
     <?php if (Rbac::can($user['role'], 'nodejs.control')): ?>
@@ -136,12 +153,12 @@ include __DIR__ . '/partials/header.php';
         </thead>
         <tbody>
         <?php if (empty($status['managed'])): ?>
-          <tr><td colspan="6" class="text-center text-muted py-4">Belum ada aplikasi Node.js terdaftar</td></tr>
+          <tr><td colspan="6" class="text-center text-muted py-4">Belum ada aplikasi <?= $isPyPage ? 'Python' : 'Node.js' ?> terdaftar</td></tr>
         <?php endif; ?>
         <?php foreach ($status['managed'] as $item): $m = $item['meta']; $rt = $item['runtime']; $domainCount = NodeService::countDomains((int) $m['id']); $gitStatus = NodeService::gitStatus((int) $m['id']); ?>
           <tr data-app-row="<?= (int) $m['id'] ?>">
             <td>
-              <strong><?= e($m['app_name']) ?></strong> <span class="text-muted">[v<?= e($m['node_version']) ?>]</span>
+              <strong><?= e($m['app_name']) ?></strong> <span class="text-muted"><?= NodeService::isPython($m) ? '[py' . e((string) $m['python_version']) . ']' : '[v' . e($m['node_version']) . ']' ?></span>
               <div class="small mt-1">
                 <?php if ($m['domain']): ?>
                   <a href="http://<?= e($m['domain']) ?>" target="_blank"><?= e($m['domain']) ?></a>
@@ -261,7 +278,7 @@ include __DIR__ . '/partials/header.php';
   <div class="modal-dialog modal-lg">
     <form method="post">
       <div class="modal-content">
-        <div class="modal-header"><h5 class="modal-title">Tambah Aplikasi Node.js</h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
+        <div class="modal-header"><h5 class="modal-title">Tambah Aplikasi <?= $isPyPage ? 'Python' : 'Node.js' ?></h5><button class="btn-close" data-bs-dismiss="modal"></button></div>
         <div class="modal-body">
           <?= Csrf::field() ?>
           <input type="hidden" name="action" value="create">
@@ -275,16 +292,51 @@ include __DIR__ . '/partials/header.php';
               <label class="form-label">Domain (opsional)</label>
               <input type="text" name="domain" class="form-control" placeholder="app.contoh.com">
             </div>
+            <?php if ($isPyPage): ?>
+            <?php if (!$pythonVersions): ?>
+            <div class="col-12"><div class="alert alert-warning mb-0">Belum ada versi Python terpasang. Tambahkan dulu di <a href="/system#runtimeCard">Sistem &gt; Python</a> (atau jalankan <code>sudo bash update.sh</code>).</div></div>
+            <?php endif; ?>
+            <div class="col-md-4">
+              <label class="form-label">Versi Python</label>
+              <select name="python_version" class="form-select" required>
+                <?php foreach (array_reverse($pythonVersions) as $v): ?><option value="<?= e($v) ?>"><?= e($v) ?></option><?php endforeach; ?>
+              </select>
+            </div>
+            <?php else: ?>
             <div class="col-md-4">
               <label class="form-label">Versi Node.js</label>
               <select name="node_version" class="form-select">
                 <?php foreach ($nodeVersions as $v): ?><option value="<?= e($v) ?>"><?= e($v) ?></option><?php endforeach; ?>
               </select>
             </div>
+            <?php endif; ?>
             <div class="col-md-4">
               <label class="form-label">Port internal (kosongkan = otomatis)</label>
               <input type="number" name="port" class="form-control" min="1024" max="65535" placeholder="auto">
             </div>
+            <?php if ($isPyPage): ?>
+            <input type="hidden" name="node_env" value="production">
+            <input type="hidden" name="instances" value="1">
+            <input type="hidden" name="exec_mode" value="fork">
+            <div class="col-md-4"></div>
+            <div class="col-md-6">
+              <label class="form-label">Start Command (argumen untuk <code>python</code> di <code>.venv</code>)</label>
+              <input type="text" name="start_command" class="form-control font-monospace" value="app.py" required list="pyStartPresets">
+              <datalist id="pyStartPresets">
+                <option value="app.py">Script biasa</option>
+                <option value="-m uvicorn main:app --host 127.0.0.1 --port $PORT">FastAPI / ASGI (uvicorn)</option>
+                <option value="-m gunicorn -w 2 -b 127.0.0.1:$PORT app:app">Flask / WSGI (gunicorn)</option>
+                <option value="-m gunicorn -w 2 -b 127.0.0.1:$PORT project.wsgi">Django (gunicorn)</option>
+                <option value="-m streamlit run app.py --server.address 127.0.0.1 --server.port $PORT">Streamlit</option>
+              </datalist>
+              <div class="form-text"><code>$PORT</code> diganti port aplikasi. Script juga menerima env <code>PORT</code>. Pasang <code>uvicorn</code>/<code>gunicorn</code> lewat requirements.</div>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label">Build Command (opsional, dijalankan di dalam .venv saat deploy)</label>
+              <input type="text" name="build_command" class="form-control font-monospace" placeholder="python manage.py collectstatic --noinput">
+              <div class="form-text">Dependency dipasang otomatis tiap deploy dari <code>uv.lock</code>, <code>requirements.txt</code>, atau <code>pyproject.toml</code>.</div>
+            </div>
+            <?php else: ?>
             <div class="col-md-4">
               <label class="form-label">NODE_ENV</label>
               <select name="node_env" class="form-select">
@@ -312,6 +364,7 @@ include __DIR__ . '/partials/header.php';
                 <option value="cluster">cluster</option>
               </select>
             </div>
+            <?php endif; ?>
             <div class="col-md-3">
               <label class="form-label">Max Memory Restart</label>
               <input type="text" name="max_memory_restart" class="form-control" value="512M">
@@ -351,7 +404,7 @@ include __DIR__ . '/partials/header.php';
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Batal</button>
-          <button type="submit" class="btn btn-primary">Deploy via PM2</button>
+          <button type="submit" class="btn btn-primary" <?= $isPyPage && !$pythonVersions ? 'disabled' : '' ?>>Deploy via PM2</button>
         </div>
       </div>
     </form>

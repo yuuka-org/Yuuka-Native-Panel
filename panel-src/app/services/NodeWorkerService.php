@@ -388,6 +388,14 @@ final class NodeWorkerService
             if (is_array($args)) {
                 $args = implode(' ', array_map('strval', array_filter($args, 'is_scalar')));
             }
+            // Python app: entries run .venv/bin/python with the real script
+            // as the first argument - store them the way the panel builds
+            // them (script = that first argument), see nodejs_python_entry().
+            if (NodeService::isPython($app) && $script === '.venv/bin/python' && is_string($args) && trim($args) !== '') {
+                $parts = explode(' ', trim($args), 2);
+                $script = $parts[0];
+                $args = $parts[1] ?? '';
+            }
             $instances = $entry['instances'] ?? 1;
             $execMode = (string) ($entry['exec_mode'] ?? 'fork');
             $execMode = str_starts_with($execMode, 'cluster') ? 'cluster' : 'fork';

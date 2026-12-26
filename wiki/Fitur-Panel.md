@@ -82,7 +82,8 @@ CRUD website statis/PHP native, ditangani `NginxService`:
   repo + branch saat Tambah Aplikasi; repo yang sudah ada di folder app
   terdeteksi otomatis dan punya tombol Pull. Kalau Pull membawa commit
   baru, aplikasi langsung di-deploy ulang seperti **Terapkan & Restart**:
-  build command (mis. `npm ci && npm run build`) dijalankan dengan versi
+  build command (satu perintah, mis. `npm ci` atau `npm run build`; tanpa
+  `&&`, `;` atau `|`) dijalankan dengan versi
   Node.js aplikasi, lalu app + worker didaftarkan ulang di PM2. Tidak ada
   commit baru → tidak di-restart. App yang sedang di-Stop tetap berhenti.
   Pull dari Terminal tidak memicu ini; jalankan `pm2 restart <nama>` di
@@ -484,6 +485,55 @@ command line). Status: `healthy` / `unhealthy` / `timeout` /
 (`runDueChecks()` — hanya menjalankan yang sudah lewat interval-nya).
 Murni informasional; **PM2 tetap satu-satunya sumber kebenaran** untuk
 apakah proses benar-benar hidup.
+
+## Python Apps (`/python`)
+
+Tab **Python** di samping PHP / Node.js. Halaman yang sama dengan Node.js
+Apps (`public/python.php` meng-include `nodejs.php` dengan runtime
+`python`). Mesinnya juga sama: proses PM2 di bawah user `nodeapps`, vhost
+proxy, domain & SSL, Environment, Worker, Logs, Health Check, Traffic, Git
+Pull (otomatis build & restart), Clone, Backup. Bedanya:
+
+- **Versi Python lewat uv**, bukan Python sistem. `uv` adalah binary root di
+  `/usr/local/bin/uv` (rilis resmi GitHub, dicek sha256). Build Python
+  dipasang oleh `nodeapps` sendiri di `~nodeapps/.local/share/uv/python`
+  (`modules/python.sh`). Katalog 3.10–3.15; instalasi baru / `update.sh`
+  memasang 3.13 bila belum ada satu pun. Tambah/update dari **Sistem >
+  Python** atau `sudo yp python add|update`.
+- **Virtualenv per aplikasi** di `<app>/.venv`, dibuat ulang otomatis kalau
+  hilang, rusak, atau versi Python diganti. uv menautkan venv lewat folder
+  minor (`cpython-3.13-linux-...`), jadi update patch tidak merusak venv.
+- **Dependency dipasang tiap deploy** (Simpan & Redeploy, Git Pull, Start
+  untuk app yang belum terdaftar): `uv.lock` + `pyproject.toml` → `uv sync
+  --frozen --no-dev`; else `requirements.txt` → `uv pip install -r`; else
+  `pyproject.toml` → dependensinya saja (`uv pip install -r pyproject.toml`).
+- **Start command = argumen untuk `.venv/bin/python`** (PM2 `interpreter:
+  none`, tanpa shell). Contoh: `app.py`, `-m uvicorn main:app --host
+  127.0.0.1 --port $PORT`, `-m gunicorn -w 2 -b 127.0.0.1:$PORT app:app`,
+  `-m streamlit run app.py --server.port $PORT`. `$PORT` diganti port
+  aplikasi; env `PORT` juga tersedia. `Validator::pythonStartCommand`:
+  tanpa kutip/metakarakter shell, tanpa `..`.
+- **Selalu 1 proses fork** (cluster mode PM2 khusus Node.js). Skala lewat
+  server-nya sendiri, mis. `gunicorn -w 4`.
+- **Env otomatis**: `PYTHONUNBUFFERED=1` (log langsung tampil di Logs),
+  `VIRTUAL_ENV`, dan `PATH` diawali `.venv/bin`. `NODE_ENV` tidak dikirim.
+- **Build command** berjalan di dalam venv (mis. `python manage.py
+  collectstatic --noinput`), aturan karakternya sama dengan Node.js.
+- **Placeholder** untuk app baru yang masih kosong (tidak pernah menimpa
+  file): `app.py` → server `http.server` kecil; `-m uvicorn|gunicorn
+  modul:attr` → `modul.py` berisi app ASGI/WSGI `attr` + `requirements.txt`
+  berisi server itu (hanya kalau belum ada file dependency).
+- **Worker**: script `worker.py`, atau script `-m` dengan argumen `celery -A
+  proj worker`. Dijalankan dengan Python venv yang sama.
+- **Terminal**: di folder app Python, `.venv` aktif otomatis (prompt
+  menampilkan `py 3.13`); `python`, `pip`/`uv pip`, `gunicorn`, dst. milik
+  app itu. Build Python uv di-bind read-only ke sandbox.
+- **Clone proyek** melewati `.venv` dan `__pycache__` (venv berisi path
+  absolut app asalnya); tujuan membuat venv sendiri saat deploy.
+
+Database: kolom `nodejs_apps.runtime` (`node`/`python`) dan
+`python_version` (migrasi `2026122600_python_apps.sql`); `node_version` app
+Python dikosongkan.
 
 ## App Installer
 
@@ -1114,10 +1164,10 @@ tema. Mode gelap/terang tetap per browser (`localStorage`), terpisah
 dari pilihan ini. Aturan untuk tampilan baru masuk ke `graphite.css`;
 `app.css` sengaja dibiarkan sebagai tema klasik.
 
-## Sistem > Versi PHP, Node.js & Tools
+## Sistem > Versi PHP, Node.js, Python & Tools
 
-Di bawah "Status & Restart Layanan": tambah versi PHP (7.4-8.4) atau Node.js
-(18/20/22/24) yang belum terpasang, update ke patch terbaru (satu versi atau
+Di bawah "Status & Restart Layanan": tambah versi PHP (7.4-8.4), Node.js
+(18/20/22/24) atau Python (3.10–3.15, lewat uv) yang belum terpasang, update ke patch terbaru (satu versi atau
 semua), jadikan versi tertentu default, dan pasang/update/hapus tool CLI
 (Composer, WP-CLI). Pekerjaan berjalan di background; progres tampil di
 "Log Tugas" dan halaman memuat ulang sendiri saat selesai. Hanya satu tugas

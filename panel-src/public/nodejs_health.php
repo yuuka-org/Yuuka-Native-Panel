@@ -61,7 +61,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
     <h4 class="fw-bold mb-0">Health Check: <?= e($app['app_name']) ?></h4>
     <p class="text-muted mb-0">Informasional - status proses tetap berasal dari PM2, bukan health check ini.</p>
   </div>
-  <a href="/nodejs" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+  <a href="<?= NodeService::isPython($app) ? '/python' : '/nodejs' ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
 </div>
 <?php else: ?>
 <?php include __DIR__ . '/partials/flash.php'; ?>

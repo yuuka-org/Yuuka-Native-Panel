@@ -109,6 +109,17 @@ final class Validator
      * string rather than passing it as a discrete argv element. Mirrors
      * RE_BUILD_COMMAND in panel-exec.sh exactly.
      */
+    /**
+     * Python start command: arguments for the app's .venv/bin/python, e.g.
+     * "app.py", "-m uvicorn main:app --port $PORT". Passed to PM2 as args,
+     * never through a shell - still no quotes/metacharacters, and no "..".
+     */
+    public static function pythonStartCommand(string $value): bool
+    {
+        return strlen($value) <= 255 && !str_contains($value, '..')
+            && (bool) preg_match('#^[A-Za-z0-9_./:=,@+$-]+( [A-Za-z0-9_./:=,@+$-]+)*$#', $value);
+    }
+
     public static function buildCommand(string $value): bool
     {
         return (bool) preg_match('/^[a-zA-Z0-9_.\/ -]{1,255}$/', $value);

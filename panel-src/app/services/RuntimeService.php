@@ -13,6 +13,9 @@ final class RuntimeService
     /** Katalog versi Node.js (major) yang didukung - cermin NODE_VERSIONS di modules/nodejs.sh. */
     public const NODE_CATALOG = ['18', '20', '22', '24'];
 
+    /** Katalog versi Python (major.minor, lewat uv) - cermin PYTHON_VERSIONS di modules/python.sh. */
+    public const PYTHON_CATALOG = ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15'];
+
     /** Tool opsional: kunci => label. Cermin TOOLS_CATALOG di modules/tools.sh. */
     public const TOOLS = [
         'composer' => 'Composer',
@@ -28,6 +31,7 @@ final class RuntimeService
             'php_installed' => [], 'php_default' => '', 'php_versions' => [],
             'node_installed' => [], 'node_default' => '', 'node_versions' => [],
             'tools' => [],
+            'python_installed' => [], 'python_versions' => [], 'uv' => '',
         ];
         $result = Executor::run('runtime-status', [], null, 20);
         if (!$result['ok']) {
@@ -36,7 +40,7 @@ final class RuntimeService
         foreach (explode("\n", $result['output']) as $line) {
             $parts = explode(':', trim($line), 3);
             $key = $parts[0];
-            if ($key === 'php_installed' || $key === 'node_installed') {
+            if ($key === 'php_installed' || $key === 'node_installed' || $key === 'python_installed') {
                 $out[$key] = array_values(array_filter(explode(',', $parts[1] ?? '')));
             } elseif ($key === 'php_default' || $key === 'node_default') {
                 $out[$key] = $parts[1] ?? '';
@@ -44,6 +48,10 @@ final class RuntimeService
                 $out['php_versions'][$parts[1]] = $parts[2];
             } elseif ($key === 'node_v' && count($parts) === 3) {
                 $out['node_versions'][$parts[1]] = $parts[2];
+            } elseif ($key === 'python_v' && count($parts) === 3) {
+                $out['python_versions'][$parts[1]] = $parts[2];
+            } elseif ($key === 'uv') {
+                $out['uv'] = $parts[1] ?? '';
             } elseif ($key === 'tool' && count($parts) === 3) {
                 $out['tools'][$parts[1]] = $parts[2];
             }
@@ -66,6 +74,7 @@ final class RuntimeService
             'php_default_version' => $status['php_default'],
             'node_installed_versions' => implode(',', $status['node_installed']),
             'node_default_version' => $status['node_default'],
+            'python_installed_versions' => implode(',', $status['python_installed'] ?? []),
         ];
         foreach ($pairs as $key => $value) {
             if ($value !== '' && SettingsService::get($key) !== $value) {
@@ -161,6 +170,8 @@ final class RuntimeService
                     && ($arg === 'all' ? $action === 'update' : in_array($arg, PhpService::ALL_VERSIONS, true))),
             'node' => in_array($action, ['add', 'update', 'default'], true)
                 && ($arg === 'all' ? $action === 'update' : in_array($arg, self::NODE_CATALOG, true)),
+            'python' => in_array($action, ['add', 'update'], true)
+                && ($arg === 'all' ? $action === 'update' : in_array($arg, self::PYTHON_CATALOG, true)),
             'tool' => in_array($action, ['install', 'update', 'remove'], true) && isset(self::TOOLS[$arg]),
             default => false,
         };

@@ -420,6 +420,19 @@ sebagai `panelterm`.
 `safe.directory=*` lewat environment. Sesi Terminal yang terbuka tersambung
 ulang otomatis; setelah itu `git` langsung jalan.
 
+## Aplikasi Python: `No module named uvicorn` / `gunicorn` / `flask`
+
+Status `errored`, log aplikasi berisi `No module named ...`.
+
+**Penyebab:** paket itu tidak ada di virtualenv aplikasi (`.venv`).
+Dependency hanya dipasang dari `uv.lock`, `requirements.txt`, atau
+`pyproject.toml` di root folder aplikasi.
+
+**Perbaikan:** tambahkan paketnya ke `requirements.txt` (mis. `uvicorn`,
+`gunicorn`, `flask`), lalu **Settings > Umum > Simpan & Redeploy** (atau
+Git Pull kalau file itu datang dari repo). Kalau pesan deploy menyebut
+`Python 3.x belum terpasang`, tambahkan versinya di **Sistem > Python**.
+
 ## SSH tersambung lalu `connection reset by peer` setelah update panel
 
 **Gejala**: koneksi TCP ke port SSH berhasil, klien menampilkan "Starting

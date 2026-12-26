@@ -37,7 +37,7 @@ yp <aksi> <target> [args...]
 | `yp php-security` | Mitigasi php2shell (CVE-2026-109618/109619): upgrade paket PHP terpasang, pasang `conf.d/99-yuuka-php2shell.ini` di semua versi, restart pool yang berubah, pasang penyaring Nginx di vhost panel, lalu pindai indikator eksploitasi. Lihat [Keamanan § php2shell](Keamanan.md#mitigasi-php2shell-cve-2026-109618--cve-2026-109619) |
 | `yp php-security status` | Hanya membaca: status patch per versi PHP, status penyaring panel, indikator eksploitasi. Exit code = jumlah versi PHP yang belum aman |
 
-## `yp php` / `yp node` / `yp tool` — Versi Runtime & Tool
+## `yp php` / `yp node` / `yp python` / `yp tool` — Versi Runtime & Tool
 
 Instalasi baru hanya memasang **satu** versi PHP dan **satu** versi Node.js
 (ditanya saat `install.sh`, default PHP 8.3 / Node.js 22). Sisanya dikelola
@@ -55,14 +55,19 @@ dari panel (**Sistem > Versi PHP, Node.js & Tools**) atau lewat perintah ini
 | `yp node add <18\|20\|22\|24>` | Pasang major Node.js lewat NVM |
 | `yp node update [<major>\|all]` | Pasang patch terbaru satu major (paket global ikut dibawa) |
 | `yp node default <major>` | Ganti Node.js default (alias nvm + pm2 + unit startup diperbarui) |
+| `yp python list` | Versi uv + Python terpasang (per minor, patch terbaru) |
+| `yp python add <3.10\|3.11\|3.12\|3.13\|3.14\|3.15>` | Pasang Python lewat uv (sebagai `nodeapps`), untuk aplikasi Python |
+| `yp python update [<versi>\|all]` | Update uv ke rilis terbaru + Python ke patch terbaru (`uv python upgrade`); venv app tetap jalan |
 | `yp tool install\|update\|remove <composer\|wp-cli>` | Tool CLI di `/usr/local/bin` (otomatis tersedia di Terminal panel) |
 | `yp php sync` | Segarkan daftar versi terpasang + default ke tabel `settings` |
 
 `update.sh` **tidak** memasang versi PHP/Node.js yang belum ada dan tidak
-menimpa pilihan default operator; hanya melengkapi ekstensi dan patch versi
+menimpa pilihan default operator (pengecualian: Python, kalau belum ada satu
+pun, `update.sh` memasang uv + Python 3.13 sekali supaya tab Python langsung
+bisa dipakai); hanya melengkapi ekstensi dan patch versi
 yang sudah terpasang. Daftar versi + default disimpan di `settings`
 (`php_installed_versions`, `php_default_version`, `node_installed_versions`,
-`node_default_version`) karena pool PHP-FPM panel tidak boleh membaca
+`node_default_version`, `python_installed_versions`) karena pool PHP-FPM panel tidak boleh membaca
 `/etc/php` atau nvm langsung.
 
 ## `yp repair panel --reset-env`

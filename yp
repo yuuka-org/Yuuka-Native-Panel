@@ -99,6 +99,7 @@ Pemakaian: yp <aksi> <target> [args...]
   yp php <ext-add|ext-remove> <versi> <ekstensi>   (mis. yp php ext-add 8.3 redis)
   yp php <list|add|update|default> [versi]   (mis. yp php add 8.2, yp php update all, yp php default 8.3)
   yp node <list|add|update|default> [major]  (mis. yp node add 22, yp node update all, yp node default 22)
+  yp python <list|add|update> [versi]  (mis. yp python add 3.13, yp python update all) - lewat uv, untuk aplikasi Python
   yp tool <list|install|update|remove> [composer|wp-cli]
   yp help
 USAGE
@@ -744,26 +745,30 @@ runtime_load_modules() {
     # shellcheck source=/dev/null
     source "${INSTALLER_DIR}/modules/nodejs.sh"
     # shellcheck source=/dev/null
+    source "${INSTALLER_DIR}/modules/python.sh"
+    # shellcheck source=/dev/null
     source "${INSTALLER_DIR}/modules/tools.sh"
 }
 
 # Menulis daftar versi terpasang + default ke tabel settings, supaya halaman panel
 # (pool PHP-FPM panel tidak boleh membaca /etc/php atau nvm langsung) selalu akurat.
 runtime_sync_settings() {
-    local php_csv php_def node_csv node_def
+    local php_csv php_def node_csv node_def py_csv
     php_csv=$(module_php_installed_list | paste -sd, -)
     php_def=$(module_php_current_default || true)
     node_csv=$(module_nodejs_installed_majors | paste -sd, -)
     node_def=$(module_nodejs_current_default || true)
-    [[ "$php_csv" =~ ^[0-9.,]*$ && "$php_def" =~ ^[0-9.]*$ && "$node_csv" =~ ^[0-9,]*$ && "$node_def" =~ ^[0-9]*$ ]] \
+    py_csv=$(module_python_installed_minors | paste -sd, -)
+    [[ "$php_csv" =~ ^[0-9.,]*$ && "$php_def" =~ ^[0-9.]*$ && "$node_csv" =~ ^[0-9,]*$ && "$node_def" =~ ^[0-9]*$ && "$py_csv" =~ ^[0-9.,]*$ ]] \
         || { log_warn "Format daftar versi tidak terduga - settings tidak diperbarui"; return 1; }
     mysql_root "$PANEL_DB_NAME" -e \
         "INSERT INTO settings (setting_key, setting_value) VALUES
            ('php_installed_versions', '${php_csv}'), ('php_default_version', '${php_def}'),
-           ('node_installed_versions', '${node_csv}'), ('node_default_version', '${node_def}')
+           ('node_installed_versions', '${node_csv}'), ('node_default_version', '${node_def}'),
+           ('python_installed_versions', '${py_csv}')
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value);" \
         >>"$INSTALL_LOG_FILE" 2>&1 || { log_warn "Gagal menyimpan daftar versi ke database panel"; return 1; }
-    log_ok "Settings panel diperbarui (PHP: ${php_csv:-none} default ${php_def:-?}; Node.js: ${node_csv:-none} default ${node_def:-?})"
+    log_ok "Settings panel diperbarui (PHP: ${php_csv:-none} default ${php_def:-?}; Node.js: ${node_csv:-none} default ${node_def:-?}; Python: ${py_csv:-none})"
 }
 
 cmd_php() {
@@ -807,6 +812,23 @@ cmd_node() {
         default) [[ -n "$arg" ]] || die "Sebutkan major: yp node default <major>"
                 module_nodejs_set_default "$arg" || return 1
                 runtime_sync_settings ;;
+        *) usage; exit 2 ;;
+    esac
+}
+
+cmd_python() {
+    local sub="${1:-list}" arg="${2:-}" m
+    runtime_load_modules
+    case "$sub" in
+        list)
+            log_step "Python (uv $(module_python_uv_version || echo 'belum terpasang'))"
+            for m in $(module_python_installed_minors); do log_ok "Python ${m}: $(module_python_full_version "$m")"; done
+            log_info "Tersedia : ${PYTHON_VERSIONS[*]}"
+            ;;
+        add)    [[ -n "$arg" ]] || die "Sebutkan versi: yp python add <${PYTHON_VERSIONS[*]}>"
+                module_python_add_version "$arg" || { runtime_sync_settings; return 1; }
+                runtime_sync_settings ;;
+        update) module_python_update_versions "${arg:-all}"; local rc=$?; runtime_sync_settings; return $rc ;;
         *) usage; exit 2 ;;
     esac
 }
@@ -986,6 +1008,7 @@ case "$ACTION" in
     php-security) cmd_php_security "$TARGET" ;;
     php) cmd_php "$TARGET" "${3:-}" "${4:-}" ;;
     node) cmd_node "$TARGET" "${3:-}" ;;
+    python) cmd_python "$TARGET" "${3:-}" ;;
     tool) cmd_tool "$TARGET" "${3:-}" ;;
     help|--help|-h|"") usage ;;
     *)

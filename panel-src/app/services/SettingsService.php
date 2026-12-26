@@ -24,6 +24,7 @@ final class SettingsService
         'php_default_version',
         'node_installed_versions',
         'node_default_version',
+        'python_installed_versions',
         'panel_login_title',
         'panel_login_logo',
         'panel_ui_style',

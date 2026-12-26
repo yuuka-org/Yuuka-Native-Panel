@@ -190,12 +190,12 @@ $rtBtn = static function (string $kind, string $task, string $arg, string $label
 ?>
 <div class="card stat-card mt-4" id="runtimeCard">
   <div class="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
-    <span>Versi PHP, Node.js &amp; Tools</span>
+    <span>Versi PHP, Node.js, Python &amp; Tools</span>
     <?php if ($runtimeBusy): ?><span class="badge text-bg-warning"><span class="spinner-border spinner-border-sm me-1" style="width:.7rem;height:.7rem;"></span>Tugas sedang berjalan</span><?php endif; ?>
   </div>
   <div class="card-body">
     <p class="text-muted small mb-3">
-      Instalasi awal hanya memasang <strong>satu</strong> versi PHP dan satu versi Node.js. Tambah versi lain, update ke patch terbaru,
+      Instalasi awal hanya memasang <strong>satu</strong> versi PHP, Node.js, dan Python. Tambah versi lain, update ke patch terbaru,
       ganti versi default, atau pasang tool seperti Composer langsung dari sini. Proses berjalan di background (bisa beberapa menit).
     </p>
     <div class="row g-3">
@@ -267,6 +267,36 @@ $rtBtn = static function (string $kind, string $task, string $arg, string $label
           <?php endforeach; ?>
         </div>
         <div class="form-text">Versi Node.js tiap aplikasi diatur di Node.js &gt; Settings &gt; Umum.</div>
+      </div>
+
+      <div class="col-lg-6">
+        <div class="d-flex justify-content-between align-items-center mb-2">
+          <h6 class="mb-0"><i class="bi bi-filetype-py me-1"></i>Python <span class="text-muted small fw-normal">&middot; uv <?= e($runtime['uv'] !== '' ? $runtime['uv'] : 'belum terpasang') ?></span></h6>
+          <?php if ($canManage && !empty($runtime['python_installed'])): ?>
+            <?= $rtBtn('python', 'update', 'all', '<i class="bi bi-arrow-repeat me-1"></i>Update semua', 'btn-outline-primary', 'Update uv dan semua versi Python terpasang ke patch terbaru? Aplikasi Python memakai patch baru setelah di-restart.', $runtimeBusy) ?>
+          <?php endif; ?>
+        </div>
+        <div class="list-group">
+          <?php foreach (RuntimeService::PYTHON_CATALOG as $v): $has = in_array($v, $runtime['python_installed'], true); ?>
+          <div class="list-group-item d-flex justify-content-between align-items-center">
+            <span>
+              Python <?= e($v) ?>
+              <?php if ($has): ?><span class="text-muted small">&middot; <?= e($runtime['python_versions'][$v] ?? '') ?></span><?php endif; ?>
+              <?php if (!$has): ?><span class="badge text-bg-light border ms-1">belum terpasang</span><?php endif; ?>
+            </span>
+            <?php if ($canManage): ?>
+            <span class="d-flex gap-1">
+              <?php if (!$has): ?>
+                <?= $rtBtn('python', 'add', $v, '<i class="bi bi-plus-lg me-1"></i>Tambah', 'btn-outline-success', "Pasang Python {$v} lewat uv?", $runtimeBusy) ?>
+              <?php else: ?>
+                <?= $rtBtn('python', 'update', $v, 'Update', 'btn-outline-primary', "Update Python {$v} ke patch terbaru? Virtualenv aplikasi tetap jalan; patch baru dipakai setelah restart.", $runtimeBusy) ?>
+              <?php endif; ?>
+            </span>
+            <?php endif; ?>
+          </div>
+          <?php endforeach; ?>
+        </div>
+        <div class="form-text">Dipasang lewat <code>uv</code> untuk user <code>nodeapps</code>. Tiap aplikasi Python punya virtualenv sendiri (<code>.venv</code>); versinya diatur di aplikasi Python &gt; Settings &gt; Umum.</div>
       </div>
 
       <div class="col-12">

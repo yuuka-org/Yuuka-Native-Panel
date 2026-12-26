@@ -96,7 +96,8 @@ function nodejs_build_ecosystem_config(
     string $maxMemoryRestart,
     string $nodeEnv,
     array $env,
-    array $extraApps = []
+    array $extraApps = [],
+    bool $python = false
 ): string {
     $envPayload = $env;
     $envPayload['NODE_ENV'] = $nodeEnv;
@@ -106,6 +107,9 @@ function nodejs_build_ecosystem_config(
     )];
     foreach ($extraApps as $extra) {
         $apps[] = $extra;
+    }
+    if ($python) {
+        $apps = array_map(static fn (array $a): array => nodejs_python_entry($a, $cwd, (string) ($env['PORT'] ?? '')), $apps);
     }
 
     // JSON_FORCE_OBJECT is NOT used (apps must stay an array) - an empty
@@ -128,14 +132,52 @@ function nodejs_build_ecosystem_config(
  *                              alongside the redeploy - they're no longer in
  *                              the new ecosystem file.
  */
-function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $nodeVersion = '', ?string $buildCommand = null, array $extraDelete = []): array
+function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $nodeVersion = '', ?string $buildCommand = null, array $extraDelete = [], string $pythonVersion = ''): array
 {
     // Build commands (npm install/npm run build, etc.) can legitimately
     // take a while - a longer timeout here than other PM2 ops, matching
     // op_pm2_deploy's own build step running synchronously before `pm2
     // start`.
     $extraDelete = array_values(array_filter($extraDelete, static fn ($n): bool => is_string($n) && Validator::appName($n)));
-    return Executor::run('pm2-deploy', [$pm2Name, $nodeVersion, (string) $buildCommand, implode(',', $extraDelete)], $ecosystemContent, 180);
+    // Python apps: $nodeVersion is '' (no nvm use) and the 5th argument
+    // makes op_pm2_deploy prepare .venv + dependencies first (uv is quick,
+    // but a first install of heavy packages can take a while - 300s).
+    $args = [$pm2Name, $nodeVersion, (string) $buildCommand, implode(',', $extraDelete)];
+    if ($pythonVersion !== '') {
+        $args[] = $pythonVersion;
+    }
+    return Executor::run('pm2-deploy', $args, $ecosystemContent, $pythonVersion !== '' ? 300 : 180);
+}
+
+/**
+ * Turns an ecosystem entry built like a Node.js one (script = the start
+ * command, args = extra arguments) into a Python one: PM2 runs the app's
+ * own venv interpreter directly (interpreter "none"), with the start command
+ * as its arguments - "app.py", "-m uvicorn main:app --port $PORT",
+ * "-m gunicorn -b 127.0.0.1:$PORT app:app". $PORT is replaced by the app's
+ * port (no shell runs here). Always fork mode: PM2's cluster mode only works
+ * for Node.js; Python servers scale with their own workers (gunicorn -w).
+ *
+ * @param array<string,mixed> $entry
+ * @return array<string,mixed>
+ */
+function nodejs_python_entry(array $entry, string $cwd, string $port): array
+{
+    $python = rtrim($cwd, '/') . '/.venv/bin/python';
+    $script = (string) ($entry['script'] ?? '');
+    $args = trim($script === $python ? (string) ($entry['args'] ?? '') : $script . ' ' . (string) ($entry['args'] ?? ''));
+    $entry['script'] = $python;
+    $entry['args'] = str_replace(['${PORT}', '$PORT'], $port, $args);
+    $entry['interpreter'] = 'none';
+    $entry['exec_mode'] = 'fork';
+    $entry['instances'] = 1;
+    $env = is_array($entry['env'] ?? null) ? $entry['env'] : [];
+    unset($env['NODE_ENV']);
+    $env['PYTHONUNBUFFERED'] = '1';
+    $env['VIRTUAL_ENV'] = rtrim($cwd, '/') . '/.venv';
+    $env['PATH'] = rtrim($cwd, '/') . '/.venv/bin:/usr/local/bin:/usr/bin:/bin';
+    $entry['env'] = $env;
+    return $entry;
 }
 
 /** @return array<int,array<string,mixed>> apps[] entries of the app's current ecosystem file */

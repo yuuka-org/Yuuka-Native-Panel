@@ -682,6 +682,11 @@ module_panel_write_settings() {
     if [[ "$node_csv" =~ ^[0-9,]+$ && "$node_def" =~ ^[0-9]*$ ]]; then
         node_sql=", ('node_installed_versions', '${node_csv}'), ('node_default_version', '${node_def}')"
     fi
+    if declare -F module_python_installed_minors >/dev/null; then
+        local py_csv
+        py_csv=$(module_python_installed_minors | paste -sd, -)
+        [[ "$py_csv" =~ ^[0-9.,]+$ ]] && node_sql+=", ('python_installed_versions', '${py_csv}')"
+    fi
 
     mysql -u root "$PANEL_APP_DB_NAME" -e \
         "INSERT INTO settings (setting_key, setting_value) VALUES ('php_installed_versions', '${versions_csv}'), ('php_default_version', '${PHP_DEFAULT_VERSION}')${node_sql}

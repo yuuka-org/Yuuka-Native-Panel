@@ -34,6 +34,9 @@ HTPASSWD_DIR="/etc/nginx/htpasswd"
 WWW_BASE="/var/www"
 NODEAPPS_BASE="/home/nodeapps/apps"
 NODEAPPS_HOME="/home/nodeapps"
+UV_BIN="/usr/local/bin/uv"
+# uv-managed Python builds (modules/python.sh), installed by nodeapps itself.
+PY_INSTALL_DIR="${NODEAPPS_HOME}/.local/share/uv/python"
 # Live log for app "foo" is always ${PM2_LOG_DIR}/foo.log (see
 # nodejs_build_ecosystem_config() - out_file AND error_file both point
 # here, merging stdout+stderr into one file). Archived per-run files sit
@@ -129,6 +132,7 @@ RE_NODE_VERSION='^[0-9]{1,3}$'
 # below interpolates this into a `bash -lc "..."` string, it cannot be
 # used to chain or inject additional commands.
 RE_BUILD_COMMAND='^[a-zA-Z0-9_./ -]{1,255}$'
+RE_PY_VERSION='^3\.1[0-9]$'
 # Same whitelist op_service_status already enforces via its own case
 # statement - factored into a regex here for op_service_restart, which is
 # a mutating action and deserves the exact same explicit require_match
@@ -673,12 +677,154 @@ ecosystem_app_names() {
     as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write([].concat(c.apps||[]).map(function(a){return String(a&&a.name||String())}).join(String.fromCharCode(10)))' '${file}'" 2>/dev/null || true
 }
 
+# ---------------------------------------------------------------------------
+# Python apps (runtime "python", same PM2 daemon/user as Node.js apps).
+# Everything below runs as nodeapps: the app folder, its .venv and the uv
+# cache all belong to it. uv is a root-owned binary in /usr/local/bin.
+# ---------------------------------------------------------------------------
+# uv as nodeapps, managed Pythons only (see modules/python.sh).
+uv_as_nodeapps() {
+    as_nodeapps "export UV_PYTHON_PREFERENCE=only-managed UV_NO_PROGRESS=1; $*"
+}
+
+python_installed() {
+    local v="$1" d
+    for d in "${PY_INSTALL_DIR}"/cpython-"${v}".*-linux-*; do
+        [[ -d "$d" && ! -L "$d" && "$d" != *freethreaded* ]] && return 0
+    done
+    return 1
+}
+
+# python_prepare_app <app> <app_dir> <3.x>: .venv on that Python version,
+# dependencies, and a placeholder app.py when the start file is missing.
+python_prepare_app() {
+    local app="$1" app_dir="$2" v="$3" out venv="${app_dir}/.venv"
+    [[ -x "$UV_BIN" ]] || fail "uv belum terpasang - jalankan 'sudo bash update.sh' (atau 'sudo yp python add ${v}')"
+    python_installed "$v" || fail "Python ${v} belum terpasang - tambahkan di Sistem > Python"
+    [[ -L "$venv" ]] && fail "Folder .venv aplikasi adalah symlink, ditolak"
+
+    # (Re)create the venv when missing, broken, or on another minor version.
+    local cur=""
+    cur=$(run_as_user nodeapps "${venv}/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null) || cur=""
+    if [[ "$cur" != "$v" ]]; then
+        out=$(uv_as_nodeapps "cd '${app_dir}' && '${UV_BIN}' venv --clear --python '${v}' .venv" 2>&1) \
+            || fail "Gagal membuat virtualenv Python ${v}: $(tail -n 5 <<< "$out")"
+    fi
+
+    # Placeholder (fresh, empty app only - never overwrites), same idea as
+    # the Node.js one, so a new app is reachable before its code exists:
+    #  - "app.py ..."                   -> app.py: tiny http.server page
+    #  - "-m uvicorn|gunicorn mod:attr" -> mod.py with an ASGI/WSGI `attr`,
+    #    plus requirements.txt with that server (no dependency file yet).
+    local args first
+    args=$(as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(String(c.apps[0].args||String()))' '${app_dir}/ecosystem.config.cjs'" 2>/dev/null) || args=""
+    first="${args%% *}"
+    local -a words=()
+    read -r -a words <<< "$args"
+    local kind="" target="" attr="app" server=""
+    if [[ "$first" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*\.py$ && "$first" != *..* ]]; then
+        kind="script"; target="$first"
+    elif [[ "${words[0]:-}" == "-m" && ( "${words[1]:-}" == "uvicorn" || "${words[1]:-}" == "gunicorn" ) ]]; then
+        server="${words[1]}"
+        local w
+        for w in "${words[@]:2}"; do
+            if [[ "$w" =~ ^([A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*):([A-Za-z_][A-Za-z0-9_]*)$ ]]; then
+                target="${BASH_REMATCH[1]//.//}.py"; attr="${BASH_REMATCH[3]}"
+                [[ "$server" == "uvicorn" ]] && kind="asgi" || kind="wsgi"
+                break
+            fi
+        done
+    fi
+    local has_deps=0
+    [[ -f "${app_dir}/requirements.txt" || -f "${app_dir}/pyproject.toml" || -f "${app_dir}/uv.lock" ]] && has_deps=1
+    if [[ -n "$kind" ]] && { [[ "$kind" == "script" ]] || (( ! has_deps )); }; then
+        local target_path
+        target_path=$(require_path_within "${app_dir}/${target}" "$app_dir")
+        if [[ ! -e "$target_path" && ! -L "$target_path" ]]; then
+            python_placeholder "$kind" "$attr" | write_new_file_as nodeapps "$target_path" 640 || true
+            if [[ "$kind" != "script" ]]; then
+                printf '%s\n' "$server" | write_new_file_as nodeapps "${app_dir}/requirements.txt" 640 || true
+            fi
+        fi
+    fi
+
+    # Dependencies: uv.lock (uv project) > requirements.txt > pyproject.toml.
+    local dep_cmd=""
+    if [[ -f "${app_dir}/uv.lock" && -f "${app_dir}/pyproject.toml" ]]; then
+        dep_cmd="UV_PROJECT_ENVIRONMENT='${venv}' '${UV_BIN}' sync --frozen --no-dev --python '${v}'"
+    elif [[ -f "${app_dir}/requirements.txt" ]]; then
+        dep_cmd="'${UV_BIN}' pip install --python '${venv}/bin/python' -r requirements.txt"
+    elif [[ -f "${app_dir}/pyproject.toml" ]]; then
+        dep_cmd="'${UV_BIN}' pip install --python '${venv}/bin/python' -r pyproject.toml"
+    fi
+    if [[ -n "$dep_cmd" ]]; then
+        out=$(uv_as_nodeapps "cd '${app_dir}' && ${dep_cmd}" 2>&1) \
+            || fail "Gagal memasang dependency Python: $(tail -n 8 <<< "$out")"
+    fi
+}
+
+# python_placeholder <script|asgi|wsgi> <attr>: placeholder source on stdout.
+python_placeholder() {
+    local kind="$1" attr="$2" page_b64
+    page_b64=$(default_index_html "Runtime" "Python" \
+        "Replace the placeholder entry script with your application code, then redeploy the app from the panel." | base64 -w0)
+    printf '%s\n' "# yuuka-default-index: placeholder dari Yuuka Panel - ganti dengan kode aplikasi Anda lalu redeploy."
+    printf "import base64, os\nPAGE = base64.b64decode('%s')\nHEADERS = [('Content-Type', 'text/html; charset=utf-8'), ('Content-Length', str(len(PAGE))), ('Cache-Control', 'no-store')]\n\n" "$page_b64"
+    case "$kind" in
+        asgi) cat <<PY_ASGI_EOF
+
+
+async def ${attr}(scope, receive, send):
+    if scope['type'] != 'http':
+        return
+    await send({'type': 'http.response.start', 'status': 200,
+                'headers': [(k.lower().encode(), v.encode()) for k, v in HEADERS]})
+    await send({'type': 'http.response.body', 'body': b'' if scope.get('method') == 'HEAD' else PAGE})
+PY_ASGI_EOF
+        ;;
+        wsgi) cat <<PY_WSGI_EOF
+
+
+def ${attr}(environ, start_response):
+    start_response('200 OK', HEADERS)
+    return [b''] if environ.get('REQUEST_METHOD') == 'HEAD' else [PAGE]
+PY_WSGI_EOF
+        ;;
+        *) cat <<'PY_TEMPLATE_EOF'
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, body):
+        self.send_response(200)
+        for k, v in HEADERS:
+            self.send_header(k, v)
+        self.end_headers()
+        if body:
+            self.wfile.write(PAGE)
+
+    def do_GET(self):
+        self._send(True)
+
+    def do_HEAD(self):
+        self._send(False)
+
+
+port = int(os.environ.get('PORT', '8000'))
+print(f'[template] listening on port {port}', flush=True)
+ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
+PY_TEMPLATE_EOF
+        ;;
+    esac
+}
+
 op_pm2_deploy() {
     # $4 (optional): comma-separated PM2 names to remove as well - workers
     # the panel just deleted/disabled, which are therefore no longer in the
     # new ecosystem file and would otherwise keep running orphaned.
-    local app="$1" node_version="${2:-}" build_command="${3:-}" extra_delete="${4:-}"
+    local app="$1" node_version="${2:-}" build_command="${3:-}" extra_delete="${4:-}" py_version="${5:-}"
     require_match "$app" "$RE_APPNAME" "appname"
+    [[ -z "$py_version" ]] || require_match "$py_version" "$RE_PY_VERSION" "versi Python"
     local app_dir="${NODEAPPS_BASE}/${app}"
     require_path_within "$app_dir" "$NODEAPPS_BASE" >/dev/null
 
@@ -729,7 +875,10 @@ op_pm2_deploy() {
     # any) so the placeholder itself doesn't hit the same "type": "module"
     # trap that .cjs above just fixed for the ecosystem file.
     local script_rel script_path
-    script_rel=$(as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(String(c.apps[0].script))' '${app_dir}/ecosystem.config.cjs'" 2>/dev/null) || script_rel=""
+    script_rel=""
+    # Python apps: venv + dependencies + their own placeholder instead.
+    [[ -n "$py_version" ]] && python_prepare_app "$app" "$app_dir" "$py_version"
+    [[ -z "$py_version" ]] && { script_rel=$(as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(String(c.apps[0].script))' '${app_dir}/ecosystem.config.cjs'" 2>/dev/null) || script_rel=""; }
     if [[ -n "$script_rel" ]]; then
         script_path=$(require_path_within "${app_dir}/${script_rel}" "$app_dir")
         if [[ ! -e "$script_path" && ! -L "$script_path" ]]; then
@@ -780,9 +929,13 @@ TEMPLATE_EOF
         nvm_use="nvm use ${node_version} >/dev/null 2>&1 || true; "
     fi
 
+    # Python: the build command runs inside the app's venv (pip, python,
+    # manage.py collectstatic, ...).
+    local py_env=""
+    [[ -n "$py_version" ]] && py_env="export VIRTUAL_ENV='${app_dir}/.venv' PATH='${app_dir}/.venv/bin':\$PATH; "
     if [[ -n "$build_command" ]]; then
         require_match "$build_command" "$RE_BUILD_COMMAND" "build command"
-        as_nodeapps "${nvm_use}cd '${app_dir}' && ${build_command}" \
+        as_nodeapps "${nvm_use}${py_env}cd '${app_dir}' && ${build_command}" \
             || fail "Build command gagal: ${build_command}"
     fi
 
@@ -1762,6 +1915,28 @@ op_runtime_status() {
     [[ -x /usr/local/bin/wp ]] && wv=$(/usr/local/bin/wp --version --allow-root 2>/dev/null | sed -nE 's/^WP-CLI ([0-9][^ ]*).*/\1/p' | head -1)
     echo "tool:composer:${cv}"
     echo "tool:wp-cli:${wv}"
+
+    # Python (uv-managed, per nodeapps): cpython-3.12.16-linux-x86_64-gnu.
+    local pdir n pminor pfull plist=""
+    declare -A best_py=()
+    for pdir in "${PY_INSTALL_DIR}"/cpython-3.*-linux-*; do
+        [[ -d "$pdir" && ! -L "$pdir" ]] || continue
+        n=$(basename "$pdir")
+        [[ "$n" == *freethreaded* ]] && continue
+        [[ "$n" =~ ^cpython-((3\.[0-9]+)\.[0-9]+) ]] || continue
+        pfull="${BASH_REMATCH[1]}"; pminor="${BASH_REMATCH[2]}"
+        if [[ -z "${best_py[$pminor]:-}" ]] || [[ "$(printf '%s\n%s\n' "${best_py[$pminor]}" "$pfull" | sort -V | tail -1)" == "$pfull" ]]; then
+            best_py[$pminor]="$pfull"
+        fi
+    done
+    for pminor in $(printf '%s\n' "${!best_py[@]}" | sort -V); do
+        plist+="${plist:+,}${pminor}"
+        echo "python_v:${pminor}:${best_py[$pminor]}"
+    done
+    echo "python_installed:${plist}"
+    local uvv=""
+    [[ -x "$UV_BIN" ]] && uvv=$("$UV_BIN" --version 2>/dev/null | awk '{print $2}')
+    echo "uv:${uvv}"
     return 0
 }
 
@@ -1835,6 +2010,7 @@ op_php_ini_set() {
 RE_RUNTIME_PHP_ARG='^(7\.4|8\.0|8\.1|8\.2|8\.3|8\.4|all)$'
 RE_RUNTIME_NODE_ARG='^(18|20|22|24|all)$'
 RE_RUNTIME_TOOL_ARG='^(composer|wp-cli)$'
+RE_RUNTIME_PY_ARG='^(3\.10|3\.11|3\.12|3\.13|3\.14|3\.15|all)$'
 
 op_runtime_task_status() {
     systemctl is-active yuuka-panel-runtime-task.service 2>/dev/null || true
@@ -1847,6 +2023,7 @@ op_runtime_task() {
             require_match "$arg" '^(7\.4|8\.0|8\.1|8\.2|8\.3|8\.4) (apcu|bz2|gmp|imagick|imap|ldap|memcached|mongodb|pgsql|redis|snmp|ssh2|tidy|xdebug|yaml)$' "ekstensi PHP" ;;
         php:add|php:update|php:default)    require_match "$arg" "$RE_RUNTIME_PHP_ARG" "versi PHP" ;;
         node:add|node:update|node:default) require_match "$arg" "$RE_RUNTIME_NODE_ARG" "versi Node.js" ;;
+        python:add|python:update)          require_match "$arg" "$RE_RUNTIME_PY_ARG" "versi Python" ;;
         tool:install|tool:update|tool:remove) require_match "$arg" "$RE_RUNTIME_TOOL_ARG" "tool" ;;
         *) fail "Aksi runtime tidak dikenal: ${kind} ${action}" ;;
     esac
@@ -2380,7 +2557,7 @@ op_git_status_nodeapp() { GIT_BASE="$NODEAPPS_BASE" GIT_OWNER="nodeapps:nodeapps
 
 # Clone isi proyek satu Website/Node.js App ke yang lain (mis. satu repo Git
 # berisi bagian PHP dan Node). Hanya MENAMBAH/MENIMPA file - tidak pernah
-# menghapus file di tujuan - dan tidak menyentuh node_modules, .env,
+# menghapus file di tujuan - dan tidak menyentuh node_modules, .venv, .env,
 # ecosystem.config.cjs, .trash (dan .git kecuali diminta), supaya konfigurasi
 # milik tujuan tetap utuh. Bisa dijalankan berulang untuk sinkronisasi.
 # Args: <src_kind> <src_name> <dest_kind> <dest_name> [with-git|no-git] [path...]
@@ -2405,7 +2582,9 @@ op_project_clone() {
     [[ -d "$dest_dir" && ! -L "$dest_dir" ]] || fail "Folder tujuan tidak ditemukan: $dest_dir"
     [[ "$(realpath -m -- "$src_dir")" != "$(realpath -m -- "$dest_dir")" ]] || fail "Sumber dan tujuan tidak boleh sama"
 
-    local excludes=(--exclude=node_modules --exclude=./.env --exclude=./ecosystem.config.cjs --exclude=./.trash)
+    # .venv / __pycache__: a Python virtualenv holds absolute paths of its
+    # own app (shebangs, pyvenv.cfg) - the destination builds its own on deploy.
+    local excludes=(--exclude=node_modules --exclude=./.venv --exclude=__pycache__ --exclude=./.env --exclude=./ecosystem.config.cjs --exclude=./.trash)
     [[ "$with_git" == "with-git" ]] || excludes+=(--exclude=./.git)
     local members=(.) p
     if (( ${#paths[@]} > 0 )); then
