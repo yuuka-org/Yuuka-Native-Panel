@@ -3,7 +3,17 @@ declare(strict_types=1);
 
 final class Auth
 {
+    /**
+     * Rate limit login (jendela LOCKOUT_WINDOW_SECONDS):
+     *  - MAX_ATTEMPTS gagal untuk pasangan username + IP -> pasangan itu dikunci;
+     *  - MAX_ATTEMPTS_PER_IP gagal dari satu IP (username apa pun) -> IP itu
+     *    dikunci (password spraying, walau Fail2ban tidak terpasang).
+     * Sengaja TIDAK ada kunci per username lintas IP: kalau ada, siapa pun
+     * bisa mengunci akun admin dari luar hanya dengan salah password 5x.
+     * Serangan terdistribusi ke satu akun ditahan bcrypt + 2FA + Fail2ban.
+     */
     private const MAX_ATTEMPTS = 5;
+    private const MAX_ATTEMPTS_PER_IP = 20;
     private const LOCKOUT_WINDOW_SECONDS = 900; // 15 minutes
     private const REGEN_INTERVAL_SECONDS = 300;
     /** How long a regenerated-away session id still forwards to its replacement. */
@@ -85,13 +95,16 @@ final class Auth
         $pdo = Database::app();
 
         $stmt = $pdo->prepare(
-            'SELECT COUNT(*) FROM login_attempts
-             WHERE (username = :u OR ip_address = :ip)
+            'SELECT COUNT(*) AS per_ip, COALESCE(SUM(username = :u), 0) AS per_pair
+             FROM login_attempts
+             WHERE ip_address = :ip
                AND success = 0
                AND attempted_at > (NOW() - INTERVAL :window SECOND)'
         );
         $stmt->execute(['u' => $username, 'ip' => $ip, 'window' => self::LOCKOUT_WINDOW_SECONDS]);
-        return (int) $stmt->fetchColumn() >= self::MAX_ATTEMPTS;
+        $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: ['per_ip' => 0, 'per_pair' => 0];
+        return (int) $row['per_pair'] >= self::MAX_ATTEMPTS
+            || (int) $row['per_ip'] >= self::MAX_ATTEMPTS_PER_IP;
     }
 
     /**

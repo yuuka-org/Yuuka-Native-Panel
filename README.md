@@ -131,7 +131,7 @@ sebelum mengubah file konfigurasi yang sudah ada (`backup_path()` di
 | Tanpa `eval` | Tidak ada satupun `eval()` PHP maupun `eval` bash di seluruh codebase. |
 | Fungsi berbahaya dimatikan | Pool PHP-FPM panel menonaktifkan `exec, passthru, shell_exec, system, popen, pcntl_exec` di `php.ini` (hanya `proc_open` yang aktif, dan hanya dipakai oleh `Executor`). |
 | Sandbox filesystem | `open_basedir` pool panel dikunci ke `/opt/server-panel:/tmp:/proc` (`/proc` untuk statistik CPU/RAM read-only). Panel **tidak pernah** membaca langsung file milik `www-data`/`nodeapps` — semua lewat `panel-exec.sh`. |
-| Autentikasi | `password_hash()` (bcrypt), session regenerasi setelah login & tiap 5 menit, idle timeout + absolute timeout, cookie `HttpOnly` + `Secure` + `SameSite=Lax`, rate limiting brute force (5x gagal / 15 menit, dihitung per username atau per IP), log semua percobaan login. |
+| Autentikasi | `password_hash()` (bcrypt), session regenerasi setelah login & tiap 5 menit, idle timeout + absolute timeout, cookie `HttpOnly` + `Secure` + `SameSite=Lax`, rate limiting brute force (15 menit: 5x gagal per username+IP, 20x gagal per IP), log semua percobaan login. |
 | CSRF | Token per-session, divalidasi di setiap POST (`Csrf::validateRequest()`), dibandingkan dengan `hash_equals()`. |
 | SQL Injection | Seluruh query panel pakai PDO prepared statement. Untuk operasi DDL (nama database/user, yang tidak bisa di-bind sebagai parameter), identifier divalidasi whitelist regex ketat sebelum interpolasi. |
 | XSS | Semua output ke HTML lewat helper `e()` (htmlspecialchars ENT_QUOTES). |

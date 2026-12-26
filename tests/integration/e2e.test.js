@@ -210,23 +210,34 @@ test('logout mengakhiri sesi', async () => {
   await ctx.close();
 });
 
-// Harus paling akhir: mengunci IP 127.0.0.1 selama 15 menit.
-test('rate limit: 5 kali gagal mengunci akun+IP, dicatat untuk Fail2ban', async () => {
+// Harus paling akhir: langkah terakhir mengunci IP 127.0.0.1 selama 15 menit.
+test('rate limit: per username+IP (5x) dan per IP (20x), dicatat untuk Fail2ban', async () => {
   const { ctx, page } = await session();
   for (let i = 0; i < 5; i++) await login(page, 'it_lockout', `salah-${i}`);
-  await login(page, 'it_lockout'); // password benar - tetap ditolak
+  await login(page, 'it_lockout'); // password benar - pasangan username+IP terkunci
   assert.ok(page.url().includes('/login'));
   assert.match(await flashText(page), /Terlalu banyak percobaan/);
+
+  // Akun lain dari IP yang sama TIDAK ikut terkunci (dulu: kunci per IP ATAU
+  // per username, sehingga siapa pun bisa mengunci admin dari luar).
+  await ctx.clearCookies();
+  await login(page, 'it_admin');
+  assert.ok(page.url().endsWith('/dashboard'), `akun lain tetap bisa login, sekarang ${page.url()}`);
+  await ctx.clearCookies();
+
+  // Password spraying: total 20 gagal dari satu IP (username acak) -> IP terkunci.
+  // 5 gagal di atas + 1 percobaan saat terkunci juga tercatat.
+  for (let i = 0; i < 14; i++) await login(page, `spray_${i}`, 'salah');
+  await login(page, 'it_admin');
+  assert.ok(page.url().includes('/login'), 'setelah 20 gagal dari IP ini, semua akun dari IP ini terkunci');
+  assert.match(await flashText(page), /Terlalu banyak percobaan/);
+
   const log = fs.readFileSync(path.join(WORK, 'panel/storage/logs/auth-fail.log'), 'utf8').trim().split('\n');
-  assert.ok(log.length >= 6);
+  assert.ok(log.length >= 20, `log Fail2ban: ${log.length} baris`);
   for (const line of log) {
     assert.match(line, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d yuuka-panel-auth-fail ip=[0-9a-f.:]+$/, `format log Fail2ban: ${line}`);
-    assert.ok(!line.includes('it_lockout'), 'username tidak boleh ditulis ke log');
+    assert.ok(!/it_lockout|spray_/.test(line), 'username tidak boleh ditulis ke log');
   }
-  // Kunci berlaku per username ATAU per IP (Auth::isRateLimited): akun lain
-  // dari IP yang sama juga tertahan sampai jendela 15 menit lewat.
-  await login(page, 'it_admin');
-  assert.ok(page.url().includes('/login'), 'IP yang sama ikut terkunci untuk akun lain');
   await ctx.close();
 });
 

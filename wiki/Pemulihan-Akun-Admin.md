@@ -75,10 +75,18 @@ Pastikan `password_hash` persis 60 karakter, tidak terpotong, diawali
 ## 6. (Opsional) Bersihkan Rate Limit Login
 
 Kalau sebelumnya sempat berkali-kali salah login sampai kena rate limit
-(5x gagal / 15 menit, lihat [Model Keamanan](Keamanan.md)):
+(15 menit: 5x gagal per username + IP, atau 20x gagal dari satu IP, lihat
+[Model Keamanan](Keamanan.md)), tunggu 15 menit atau hapus catatan gagalnya:
 ```bash
-mysql -u root <nama_database> -e "DELETE FROM login_attempts WHERE username='<username>';"
+# Pasangan username + IP (paling umum)
+mysql -u root <nama_database> -e "DELETE FROM login_attempts WHERE success = 0 AND username='<username>';"
+# IP terkunci untuk semua akun (20x gagal lintas username)
+mysql -u root <nama_database> -e "DELETE FROM login_attempts WHERE success = 0 AND ip_address='<ip-anda>';"
 ```
+
+Rate limit panel terpisah dari Fail2ban. Kalau halaman panel sama sekali
+tidak bisa dibuka dari IP Anda (timeout/403), lihat bagian "Terblokir
+Firewall / Fail2ban" di bawah.
 
 Setelah langkah 4 selesai, langsung bisa login — tidak perlu restart PHP-FPM
 atau apa pun, panel membaca ulang dari database di setiap request.
