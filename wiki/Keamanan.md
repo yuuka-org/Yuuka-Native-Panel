@@ -17,7 +17,8 @@
 | Firewall & Fail2ban | UFW dikelola dari panel tanpa bisa menutup port SSH (dibaca dari `sshd -T`) dan port panel; aturan tolak yang mencakup IP admin yang sedang login ditolak. Fail2ban: jail `sshd`, `yuuka-panel` (login/2FA panel gagal), `yuuka-wordpress`, `recidive`. Log panel hanya berisi waktu + IP yang sudah divalidasi `FILTER_VALIDATE_IP` (username tidak pernah ditulis), sehingga isi log tidak bisa dipakai untuk menyelipkan IP orang lain ke regex. Blokir juga dipasang di Nginx (`/etc/nginx/yuuka-banned/`) untuk pengunjung lewat Cloudflare. Karena PHP-FPM berjalan dengan `/etc` read-only, perubahan `/etc/ufw` & `/etc/fail2ban` dijalankan dari unit systemd sementara (`systemd-run --wait --pipe`); `security-inner` menolak dipanggil lewat sudo. Setiap konfigurasi diuji (`fail2ban-client -t`, `nginx -t`) dan dikembalikan bila gagal. |
 | CSRF | Token per-session, divalidasi di setiap POST (`Csrf::validateRequest()`), dibandingkan dengan `hash_equals()`. |
 | SQL Injection | Seluruh query panel pakai PDO prepared statement. Untuk operasi DDL (nama database/user, yang tidak bisa di-bind sebagai parameter), identifier divalidasi whitelist regex ketat sebelum interpolasi. |
-| XSS | Semua output ke HTML lewat helper `e()` (htmlspecialchars ENT_QUOTES). |
+| XSS | Semua output ke HTML lewat helper `e()` (htmlspecialchars ENT_QUOTES). Lapis kedua: Content-Security-Policy dengan nonce per request — skrip sisipan, handler `on...=` dan `javascript:` tidak dijalankan browser walau lolos ke HTML. Detail: [Content-Security-Policy](#content-security-policy--aset-self-hosted). |
+| Aset pihak ketiga | Bootstrap, Bootstrap Icons, font IBM Plex, Simple Icons, CodeMirror dan qrcode-generator dilayani dari `public/assets/vendor/` (versi + integritas npm + SHA-256 di `assets/vendor/README.md`). Panel tidak memuat apa pun dari CDN, jadi tidak ada pihak luar yang bisa menyuntik skrip ke halaman admin dan panel tetap utuh tanpa internet. |
 | Path traversal | `Validator::relativeScriptPath()` menolak `..` dan path absolut; semua operasi filesystem privileged di `panel-exec.sh` memvalidasi hasil `realpath` berada di dalam base directory yang diizinkan sebelum bertindak (`require_path_within()`). |
 | Secret at rest | Environment variable aplikasi Node.js dienkripsi AES-256-GCM (`EnvService`, kunci dari `APP_KEY` di `.env`, permission 600). Cloudflare Tunnel token tidak pernah masuk database, tidak pernah dicatat ke log, tidak pernah ditampilkan di UI (lihat [Cloudflare Tunnel](Cloudflare-Tunnel.md)). |
 | RBAC | 4 role (`admin`, `operator`, `developer`, `viewer`), matriks permission di `Rbac` class, diperiksa di setiap action state-changing. Detail: [RBAC & Role](RBAC.md). |
@@ -167,6 +168,53 @@ Setiap pemanggilan punya batas waktu nyata (`$timeoutSeconds`, maks 3600):
   (`fastcgi_read_timeout`), tetapi operasi berat yang berjalan di request
   (backup/restore, dump database, kompres/ekstrak, salin, git clone) diberi
   batas sampai 600-3600 detik supaya tetap selesai di belakang.
+
+## Content-Security-Policy & aset self-hosted
+
+Setiap respons panel membawa header (dikirim dari PHP, `app/helpers/csp.php`,
+dipanggil `bootstrap.php` sebelum output apa pun):
+
+```
+default-src 'self'; script-src 'self' 'nonce-<acak>'; style-src 'self' 'unsafe-inline';
+img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self';
+frame-ancestors 'self'; form-action 'self'; base-uri 'self'; object-src 'none'
+```
+
+- **Nonce** 144-bit dari `random_bytes`, baru tiap request. Setiap `<script>`
+  inline panel memakai `nonce="<?= e(csp_nonce()) ?>"`. Skrip yang
+  disisipkan lewat XSS tidak tahu nonce-nya sehingga diblokir browser.
+- **Tanpa handler inline.** `onclick=`, `onchange=`, `onsubmit=` dan
+  `href="javascript:"` sudah dihapus dari markup. Penggantinya atribut
+  `data-*` yang ditangani `app.js` (bagian "Aksi deklaratif"):
+  `data-action` / `data-action-change` (+ `data-args` JSON),
+  `data-autosubmit`, `data-confirm-click`, `data-set-value` + `data-value`,
+  `data-prevent-submit`.
+- **`data-action` hanya memanggil fungsi yang didaftarkan halaman ke
+  `window.PanelActions`.** Tidak pernah `window[nama]`, jadi markup sisipan
+  dengan `data-action="eval"` / `"constructor"` tidak melakukan apa-apa.
+- **Style inline tetap boleh** (`'unsafe-inline'` di `style-src`). Markup
+  memakai atribut `style=""`, dan Bootstrap/CodeMirror mengatur style lewat
+  JS. Injeksi CSS jauh lebih terbatas daripada injeksi skrip.
+- `form-action 'self'` mencegah form sisipan mengirim data ke domain luar.
+  `frame-ancestors 'self'` mencegah clickjacking (selain `X-Frame-Options`
+  dari Nginx). `base-uri 'self'` mencegah pembajakan URL relatif lewat
+  `<base>`.
+- **Halaman plugin** (`/plugin?slug=...`) memakai `script-src 'self'
+  'unsafe-inline'`, karena kode plugin sudah dipercaya penuh (lihat
+  [Plugin Development](Plugin-Development.md)). Plugin baru sebaiknya tetap
+  memakai `csp_nonce()`.
+- Kebijakan ini hanya untuk panel. Website pengguna dan phpMyAdmin tidak
+  terpengaruh, karena header dikirim dari PHP panel, bukan dari
+  `security-headers.conf` Nginx yang dipakai semua situs.
+- `.env` `CSP_MODE=enforce` (default) | `report-only` | `off`. Hanya untuk
+  diagnosis. Kalau ada tombol yang tidak berfungsi, buka Console browser
+  (F12): pelanggaran tercatat sebagai `Refused to execute inline ...`.
+
+Aset di `public/assets/vendor/` diambil dengan `npm pack`, integritas
+tarball dicocokkan dengan `dist.integrity` registry, dan file disalin tanpa
+diubah. Satu-satunya pengecualian adalah `fonts/fonts.css`, gabungan CSS
+@fontsource dengan woff2 saja. Prosedur memperbarui ada di
+`assets/vendor/README.md`.
 
 ## Mitigasi php2shell (CVE-2026-109618 / CVE-2026-109619)
 

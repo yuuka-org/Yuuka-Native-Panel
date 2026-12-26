@@ -69,11 +69,11 @@ declare(strict_types=1);
     <?php if ($canManage): ?>
     <div class="d-none align-items-center gap-2 ms-auto p-1 bg-body-tertiary rounded" id="bulkToolbar">
       <span class="small text-muted" id="bulkCount"></span>
-      <button type="button" class="btn btn-sm btn-outline-secondary fm-btn-xs" onclick="fmSetBulkAction('copy_to_clipboard')"><i class="bi bi-clipboard me-1"></i>Salin</button>
-      <button type="button" class="btn btn-sm btn-outline-secondary fm-btn-xs" onclick="fmSetBulkAction('cut_to_clipboard')"><i class="bi bi-scissors me-1"></i>Potong</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary fm-btn-xs" data-action="fmSetBulkAction" data-args='["copy_to_clipboard"]'><i class="bi bi-clipboard me-1"></i>Salin</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary fm-btn-xs" data-action="fmSetBulkAction" data-args='["cut_to_clipboard"]'><i class="bi bi-scissors me-1"></i>Potong</button>
       <button type="button" class="btn btn-sm btn-outline-secondary fm-btn-xs" data-bs-toggle="modal" data-bs-target="#chmodModal"><i class="bi bi-shield-lock me-1"></i>Ubah Izin</button>
       <button type="button" class="btn btn-sm btn-outline-secondary fm-btn-xs" data-bs-toggle="modal" data-bs-target="#compressModal"><i class="bi bi-file-earmark-zip me-1"></i>Kompres</button>
-      <button type="button" class="btn btn-sm btn-outline-danger fm-btn-xs" onclick="fmConfirmBulkDelete()"><i class="bi bi-trash me-1"></i>Hapus</button>
+      <button type="button" class="btn btn-sm btn-outline-danger fm-btn-xs" data-action="fmConfirmBulkDelete"><i class="bi bi-trash me-1"></i>Hapus</button>
     </div>
     <?php endif; ?>
   </div>
@@ -85,9 +85,9 @@ declare(strict_types=1);
     </span>
     <span class="d-flex gap-2">
       <?php if ($clipboardFamilyMatches): ?>
-      <button type="button" class="btn btn-sm btn-primary" onclick="fmSetBulkAction('paste_clipboard')">Tempel di Sini</button>
+      <button type="button" class="btn btn-sm btn-primary" data-action="fmSetBulkAction" data-args='["paste_clipboard"]'>Tempel di Sini</button>
       <?php endif; ?>
-      <button type="button" class="btn btn-sm btn-outline-secondary" onclick="fmSetBulkAction('clear_clipboard')">Batal</button>
+      <button type="button" class="btn btn-sm btn-outline-secondary" data-action="fmSetBulkAction" data-args='["clear_clipboard"]'>Batal</button>
     </span>
   </div>
   <?php endif; ?>
@@ -297,15 +297,15 @@ declare(strict_types=1);
         <input type="text" id="chmodModeInput" class="form-control mb-2" pattern="^[0-7][0-7][0-7]$" placeholder="755" maxlength="3" required>
         <div class="form-text mb-2">Digit terakhir ('other'/dunia) tidak boleh punya izin tulis - mode seperti 777/776/773 ditolak.</div>
         <div class="d-flex flex-wrap gap-1">
-          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="document.getElementById('chmodModeInput').value='755'">755 (folder)</button>
-          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="document.getElementById('chmodModeInput').value='644'">644 (file)</button>
-          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="document.getElementById('chmodModeInput').value='750'">750</button>
-          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="document.getElementById('chmodModeInput').value='640'">640</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-set-value="#chmodModeInput" data-value="755">755 (folder)</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-set-value="#chmodModeInput" data-value="644">644 (file)</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-set-value="#chmodModeInput" data-value="750">750</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-set-value="#chmodModeInput" data-value="640">640</button>
         </div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Batal</button>
-        <button type="button" class="btn btn-primary" onclick="fmSubmitChmod()">Terapkan</button>
+        <button type="button" class="btn btn-primary" data-action="fmSubmitChmod">Terapkan</button>
       </div>
     </div>
   </div>
@@ -322,7 +322,7 @@ declare(strict_types=1);
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Batal</button>
-        <button type="button" class="btn btn-primary" onclick="fmSubmitCompress()">Kompres</button>
+        <button type="button" class="btn btn-primary" data-action="fmSubmitCompress">Kompres</button>
       </div>
     </div>
   </div>

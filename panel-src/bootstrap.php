@@ -33,6 +33,7 @@ set_exception_handler(function (Throwable $e): void {
         header('Content-Type: text/html; charset=UTF-8');
     }
     $errorIdHtml = htmlspecialchars($errorId, ENT_QUOTES, 'UTF-8');
+    $cspNonce = function_exists('csp_nonce') ? csp_nonce() : '';
     echo <<<HTML
 <!DOCTYPE html>
 <html lang="id">
@@ -40,14 +41,14 @@ set_exception_handler(function (Throwable $e): void {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Terjadi Kesalahan - Yuuka Server Panel</title>
-<script>
+<script nonce="{$cspNonce}">
 (function () {
   var theme = localStorage.getItem('yuuka-theme') || 'light';
   document.documentElement.setAttribute('data-bs-theme', theme);
 })();
 </script>
-<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+<link href="/assets/vendor/bootstrap/css/bootstrap.min.css" rel="stylesheet">
+<link href="/assets/vendor/bootstrap-icons/bootstrap-icons.min.css" rel="stylesheet">
 <style>
   body { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg,#1e1b4b,#4f46e5); }
   .error-card { width: 100%; max-width: 420px; border: none; border-radius: 1rem; }
@@ -65,7 +66,7 @@ set_exception_handler(function (Throwable $e): void {
     </div>
     <div class="d-flex gap-2 justify-content-center">
       <a href="/" class="btn btn-primary"><i class="bi bi-house-door me-1"></i>Kembali ke Dashboard</a>
-      <button type="button" class="btn btn-outline-secondary" onclick="location.reload()"><i class="bi bi-arrow-clockwise me-1"></i>Coba Lagi</button>
+      <a href="" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1"></i>Coba Lagi</a>
     </div>
   </div>
 </div>
@@ -93,6 +94,8 @@ require APP_PATH . '/app/config/database.php';
 foreach (glob(APP_PATH . '/app/helpers/*.php') as $helperFile) {
     require $helperFile;
 }
+// Sebelum output apa pun - halaman plugin melonggarkannya sendiri (plugin.php).
+csp_send();
 foreach (glob(APP_PATH . '/app/scripts/*.php') as $scriptFile) {
     require $scriptFile;
 }

@@ -335,8 +335,8 @@ include __DIR__ . '/partials/settings_nav.php';
         </div>
         <pre class="bg-body-tertiary border rounded p-2 font-monospace text-center mb-2" id="totpBackupCodes"><?= e(implode("\n", $totpNewCodes)) ?></pre>
         <div class="d-flex gap-2 mb-3">
-          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="totpCopyCodes()"><i class="bi bi-clipboard me-1"></i>Salin</button>
-          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="totpDownloadCodes()"><i class="bi bi-download me-1"></i>Unduh .txt</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="totpCopyCodes"><i class="bi bi-clipboard me-1"></i>Salin</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" data-action="totpDownloadCodes"><i class="bi bi-download me-1"></i>Unduh .txt</button>
         </div>
         <?php endif; ?>
 
@@ -593,7 +593,7 @@ include __DIR__ . '/partials/settings_nav.php';
             <label class="form-label">Path Rahasia (kosongkan untuk menonaktifkan)</label>
             <div class="input-group">
               <input type="text" name="security_entrance_path" id="securityEntrancePathInput" class="form-control" value="<?= e($securityEntrancePath) ?>" placeholder="mis. x7k2p9-masuk" maxlength="64">
-              <button type="button" class="btn btn-outline-secondary" onclick="generateSecurityEntrancePath()">Acak</button>
+              <button type="button" class="btn btn-outline-secondary" data-action="generateSecurityEntrancePath">Acak</button>
             </div>
             <div class="form-text">Huruf/angka/-/_, 3-64 karakter.</div>
           </div>
@@ -607,7 +607,7 @@ include __DIR__ . '/partials/settings_nav.php';
 
 <?php if ($totpSetupUri !== ''): ?>
 <script src="<?= e(asset_url('/assets/vendor/qrcode-generator/qrcode.js')) ?>"></script>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var box = document.getElementById('totpQr');
   if (!box || typeof qrcode !== 'function') { return; }
@@ -621,10 +621,13 @@ include __DIR__ . '/partials/settings_nav.php';
 </script>
 <?php endif; ?>
 <?php if ($totpNewCodes !== []): ?>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 function totpCodesText() {
   return <?= json_encode('Kode cadangan 2FA - ' . $user['username'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?> + '\n' + document.getElementById('totpBackupCodes').textContent + '\n';
 }
+window.PanelActions = window.PanelActions || {};
+PanelActions.totpCopyCodes = function () { return totpCopyCodes(); };
+PanelActions.totpDownloadCodes = function () { return totpDownloadCodes(); };
 function totpCopyCodes() {
   if (navigator.clipboard) { navigator.clipboard.writeText(totpCodesText()); }
 }
@@ -636,7 +639,9 @@ function totpDownloadCodes() {
 }
 </script>
 <?php endif; ?>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
+window.PanelActions = window.PanelActions || {};
+PanelActions.generateSecurityEntrancePath = function () { return generateSecurityEntrancePath(); };
 function generateSecurityEntrancePath() {
   var chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
   var out = '';

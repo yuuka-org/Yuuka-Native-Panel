@@ -221,7 +221,7 @@ include __DIR__ . '/partials/header.php';
     </form>
   </div>
 </div>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 document.querySelectorAll('#addPluginModal input[name="install_method"]').forEach(function (radio) {
   radio.addEventListener('change', function () {
     var isZip = document.getElementById('pluginMethodZip').checked;

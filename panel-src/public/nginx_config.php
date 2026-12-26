@@ -126,9 +126,9 @@ include __DIR__ . '/partials/header.php';
             <input type="hidden" name="site" value="<?= e($vhost['name']) ?>">
             <textarea name="content" class="form-control font-monospace" rows="26" spellcheck="false" style="font-size:.85rem;white-space:pre"><?= e($content) ?></textarea>
             <div class="d-flex gap-2 mt-3">
-              <button class="btn btn-primary" name="action" value="save" onclick="return confirm('Simpan dan terapkan konfigurasi ini?')">Simpan &amp; Terapkan</button>
+              <button class="btn btn-primary" name="action" value="save" data-confirm-click="Simpan dan terapkan konfigurasi ini?">Simpan &amp; Terapkan</button>
               <?php if ($vhost['override']): ?>
-                <button class="btn btn-outline-secondary" name="action" value="reset" onclick="return confirm('Kembalikan ke konfigurasi otomatis panel?')">Kembalikan ke otomatis</button>
+                <button class="btn btn-outline-secondary" name="action" value="reset" data-confirm-click="Kembalikan ke konfigurasi otomatis panel?">Kembalikan ke otomatis</button>
               <?php endif; ?>
             </div>
           </form>
@@ -170,7 +170,7 @@ include __DIR__ . '/partials/header.php';
           <?= Csrf::field() ?>
           <input type="hidden" name="action" value="default_save">
           <textarea name="content" class="form-control font-monospace" rows="22" spellcheck="false" style="font-size:.85rem;white-space:pre"><?= e($default['content']) ?></textarea>
-          <button class="btn btn-primary mt-3" onclick="return confirm('Simpan dan terapkan konfigurasi default?')">Simpan &amp; Terapkan</button>
+          <button class="btn btn-primary mt-3" data-confirm-click="Simpan dan terapkan konfigurasi default?">Simpan &amp; Terapkan</button>
         </form>
       </div>
     </div>

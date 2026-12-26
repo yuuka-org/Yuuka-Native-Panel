@@ -129,7 +129,7 @@ include __DIR__ . '/partials/header.php';
   </div>
 </div>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var block = document.getElementById('runtimeLogBlock');
   if (!block) return;

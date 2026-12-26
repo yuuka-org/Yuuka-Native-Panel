@@ -58,7 +58,9 @@
     </form>
   </div>
 </div>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
+window.PanelActions = window.PanelActions || {};
+PanelActions.cloneOpen = function (srcKey, label) { return window.cloneOpen(srcKey, label); };
 window.cloneOpen = function (srcKey, label) {
   document.getElementById('cloneSrc').value = srcKey;
   document.getElementById('cloneModeAll').checked = true;

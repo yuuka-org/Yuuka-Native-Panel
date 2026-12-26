@@ -362,7 +362,7 @@ $rtBtn = static function (string $kind, string $task, string $arg, string $label
 </div>
 <?php endif; ?>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 document.getElementById('updateLogBlock').addEventListener('panel:refresh', function (e) {
   var d = e.detail;
   if (!d || !d.ok) return;
@@ -381,7 +381,7 @@ document.getElementById('updateLogBlock').addEventListener('panel:refresh', func
 </script>
 
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var block = document.getElementById('runtimeLogBlock');
   if (!block) return;

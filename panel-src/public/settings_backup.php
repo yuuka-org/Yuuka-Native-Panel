@@ -296,7 +296,7 @@ function settings_backup_format_bytes(int $bytes): string
       <input type="hidden" name="action" value="storage_policy_save">
       <fieldset <?= Rbac::can($user['role'], 'backup.manage') ? '' : 'disabled' ?>>
       <div class="form-check form-switch">
-        <input type="checkbox" class="form-check-input" id="deleteLocal" name="delete_local" value="1" <?= $deleteLocal ? 'checked' : '' ?> onchange="this.form.submit()">
+        <input type="checkbox" class="form-check-input" id="deleteLocal" name="delete_local" value="1" <?= $deleteLocal ? 'checked' : '' ?> data-autosubmit>
         <label class="form-check-label" for="deleteLocal">Pindahkan ke cloud: hapus salinan lokal setelah backup berhasil diunggah ke <strong>semua</strong> Cloud Storage yang aktif</label>
       </div>
       <div class="form-text mb-3">
@@ -374,7 +374,7 @@ function settings_backup_format_bytes(int $bytes): string
           <input type="hidden" name="action" value="schedule_create">
           <div class="mb-3">
             <label class="form-label">Tipe</label>
-            <select name="schedule_type" class="form-select" id="scheduleType" onchange="toggleScheduleTargetFields()" required>
+            <select name="schedule_type" class="form-select" id="scheduleType" data-action-change="toggleScheduleTargetFields" required>
               <option value="database">Database</option>
               <option value="website">Website PHP</option>
               <option value="nodejs">Aplikasi Node.js</option>
@@ -423,7 +423,9 @@ function settings_backup_format_bytes(int $bytes): string
     </form>
   </div>
 </div>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
+window.PanelActions = window.PanelActions || {};
+PanelActions.toggleScheduleTargetFields = function () { return toggleScheduleTargetFields(); };
 function toggleScheduleTargetFields() {
   var v = document.getElementById('scheduleType').value;
   document.getElementById('scheduleDbField').classList.toggle('d-none', v !== 'database');

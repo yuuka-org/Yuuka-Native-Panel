@@ -12,7 +12,7 @@ $uiClassic = ui_style() === 'classic';
 <meta name="referrer" content="same-origin">
 <meta name="panel-session" content="<?= (int) Auth::idleTimeout() ?>" data-url="/ajax_session">
 <title><?= e($pageTitle) ?> - Yuuka Server Panel</title>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 // Applied synchronously, before any CSS loads, so the page never flashes
 // the wrong theme on load - reads the admin's saved choice (set by the
 // toggle button in the topbar, see app.js), falling back to the OS/browser

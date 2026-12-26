@@ -112,7 +112,7 @@ include __DIR__ . '/partials/header.php';
           </div>
           <div class="mb-3">
             <label class="form-label">Tipe Pemilik</label>
-            <select name="owner_type" class="form-select" id="ownerType" onchange="toggleOwnerFields()" required>
+            <select name="owner_type" class="form-select" id="ownerType" data-action-change="toggleOwnerFields" required>
               <option value="php">Website PHP</option>
               <option value="nodejs">Aplikasi Node.js</option>
             </select>
@@ -154,7 +154,9 @@ include __DIR__ . '/partials/header.php';
     </form>
   </div>
 </div>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
+window.PanelActions = window.PanelActions || {};
+PanelActions.toggleOwnerFields = function () { return toggleOwnerFields(); };
 function toggleOwnerFields() {
   var v = document.getElementById('ownerType').value;
   document.getElementById('phpOwnerField').classList.toggle('d-none', v !== 'php');

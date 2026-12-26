@@ -238,7 +238,7 @@ ob_start(); ?>
     </div>
   </div>
 </div>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var block = document.getElementById('dashNodejsTable');
   if (!block || !window.PanelNodeStats) { return; }
@@ -257,7 +257,7 @@ foreach ($widgetConfig as $widgetId => $cfg) {
 }
 ?>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 // Color-codes a gauge ring by severity: green under 60%, orange 60-85%,
 // red above that - a quick "does this need attention" signal without
 // having to read the exact number. Passed as var() references so the

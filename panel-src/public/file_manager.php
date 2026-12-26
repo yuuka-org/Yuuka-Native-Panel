@@ -27,7 +27,7 @@ if ($isPicker) {
     <div class="row g-4">
       <div class="col-md-6">
         <div class="card stat-card">
-          <div class="card-header bg-white fw-semibold"><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/php.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Website PHP</div>
+          <div class="card-header bg-white fw-semibold"><img src="/assets/vendor/simple-icons/php.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Website PHP</div>
           <div class="list-group list-group-flush">
             <?php if (empty($websites)): ?>
               <div class="list-group-item text-muted">Belum ada website</div>
@@ -42,7 +42,7 @@ if ($isPicker) {
       </div>
       <div class="col-md-6">
         <div class="card stat-card">
-          <div class="card-header bg-white fw-semibold"><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/nodedotjs.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Node.js Apps</div>
+          <div class="card-header bg-white fw-semibold"><img src="/assets/vendor/simple-icons/nodedotjs.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Node.js Apps</div>
           <div class="list-group list-group-flush">
             <?php if (empty($nodeApps)): ?>
               <div class="list-group-item text-muted">Belum ada aplikasi Node.js</div>
@@ -575,6 +575,7 @@ $jsTerminalBase = json_encode(match (true) {
     default => '/home/nodeapps/apps',
 });
 
+$cspNonce = e(csp_nonce());
 $extraBodyHtml = <<<HTML
 <script src="/assets/vendor/codemirror/lib/codemirror.js"></script>
 <script src="/assets/vendor/codemirror/mode/xml/xml.js"></script>
@@ -588,10 +589,11 @@ $extraBodyHtml = <<<HTML
 <script src="/assets/vendor/codemirror/mode/yaml/yaml.js"></script>
 <script src="/assets/vendor/codemirror/mode/markdown/markdown.js"></script>
 <script src="/assets/vendor/codemirror/mode/python/python.js"></script>
+<script src="/assets/vendor/codemirror/addon/mode/simple.js"></script>
 <script src="/assets/vendor/codemirror/mode/dockerfile/dockerfile.js"></script>
 <script src="/assets/vendor/codemirror/addon/edit/matchbrackets.js"></script>
 <script src="/assets/vendor/codemirror/addon/edit/closebrackets.js"></script>
-<script>
+<script nonce="{$cspNonce}">
 (function () {
   var el = document.getElementById('editorArea');
   if (!el || typeof CodeMirror === 'undefined') { return; }
@@ -696,7 +698,7 @@ $extraBodyHtml = <<<HTML
   });
 })();
 </script>
-<script>
+<script nonce="{$cspNonce}">
 // Everything below drives #fmBrowseRoot's contents (path bar, toolbar,
 // table, modals, context menu) - but that whole subtree gets replaced via
 // innerHTML on every in-app folder navigation (see fmNavigateBrowse), and
@@ -767,6 +769,10 @@ $extraBodyHtml = <<<HTML
     fmUpdateBulkToolbar();
   }
 
+  window.PanelActions = window.PanelActions || {};
+  ['fmSaveEditor', 'fmSetBulkAction', 'fmConfirmBulkDelete', 'fmSubmitChmod', 'fmSubmitCompress'].forEach(function (name) {
+    PanelActions[name] = function (arg) { return window[name](typeof arg === 'string' ? arg : undefined); };
+  });
   window.fmSetBulkAction = function (action) {
     document.getElementById('bulkAction').value = action;
     document.getElementById('bulkForm').submit();
@@ -1036,7 +1042,7 @@ include __DIR__ . '/partials/header.php';
       <div class="modal-body">
         <div id="editorSaveMsg" class="alert d-none py-2 mb-2"></div>
         <?php if ($canManage): ?>
-        <form id="editorForm" onsubmit="return false;">
+        <form id="editorForm" data-prevent-submit>
           <?= Csrf::field() ?>
           <input type="hidden" name="scope" value="<?= e($scope) ?>">
           <input type="hidden" name="name" value="<?= e($name) ?>">
@@ -1052,7 +1058,7 @@ include __DIR__ . '/partials/header.php';
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Tutup</button>
         <?php if ($canManage): ?>
-        <button type="button" class="btn btn-primary" onclick="fmSaveEditor()"><i class="bi bi-save me-1"></i>Simpan <kbd class="ms-1">Ctrl+S</kbd></button>
+        <button type="button" class="btn btn-primary" data-action="fmSaveEditor"><i class="bi bi-save me-1"></i>Simpan <kbd class="ms-1">Ctrl+S</kbd></button>
         <?php endif; ?>
       </div>
     </div>
@@ -1073,7 +1079,7 @@ include __DIR__ . '/partials/header.php';
     </div>
   </div>
 </div>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var el = document.getElementById('fmTerminalModal');
   if (!el) { return; }

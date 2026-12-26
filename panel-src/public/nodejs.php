@@ -207,7 +207,7 @@ include __DIR__ . '/partials/deploy_progress.php';
             </td>
             <td>
               <?php if (Rbac::can($user['role'], 'nodejs.control')): ?>
-              <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none text-body" onclick="nodeStatusToggle(event, <?= (int) $m['id'] ?>)">
+              <button type="button" class="btn btn-sm btn-link p-0 text-decoration-none text-body" data-action="nodeStatusToggle" data-args="<?= e(json_encode([(int) $m['id']])) ?>">
                 <span data-stat="status"><span class="status-dot <?= e($item['status']) ?>"></span><?= e($item['status']) ?></span> <i class="bi bi-caret-down-fill small text-muted"></i>
               </button>
               <?php else: ?>
@@ -217,19 +217,19 @@ include __DIR__ . '/partials/deploy_progress.php';
             <td data-stat="uptime" data-with-restarts="1"><?= $rt && $rt['uptime_ms'] ? e(gmdate('H:i:s', intdiv((int) $rt['uptime_ms'], 1000))) . ' (' . e((string) $rt['restart_count']) . ')' : ($rt ? '- (' . e((string) $rt['restart_count']) . ')' : '-') ?></td>
             <td data-stat="usage"><?= $rt ? e((string) $rt['cpu_percent']) . '%<br>' . e((string) round($rt['memory_bytes'] / 1048576, 1)) . ' MB' : '-' ?></td>
             <td style="min-width:130px;">
-              <a href="javascript:void(0)" onclick="nodejsOpenSettings(<?= (int) $m['id'] ?>, 'traffic')" class="text-decoration-none d-block" title="Buka Traffic Analysis">
+              <a href="#" role="button" data-action="nodejsOpenSettings" data-args="<?= e(json_encode([(int) $m['id'], 'traffic'])) ?>" class="text-decoration-none d-block" title="Buka Traffic Analysis">
                 <?= TrafficService::sparkline(NodeService::trafficDaily((int) $m['id'], 14)) ?>
               </a>
             </td>
             <td class="text-end text-nowrap">
               <div class="btn-group">
                 <?php if ($gitStatus !== null && $gitStatus['is_git'] && Rbac::can($user['role'], 'nodejs.control')): ?>
-                <button type="button" class="btn btn-sm btn-outline-success" title="Pull / Update dari Git" onclick="nodeGitPull(<?= (int) $m['id'] ?>, <?= e(json_encode($m['app_name'])) ?>)"><i class="bi bi-cloud-download"></i></button>
+                <button type="button" class="btn btn-sm btn-outline-success" title="Pull / Update dari Git" data-action="nodeGitPull" data-args="<?= e(json_encode([(int) $m['id'], $m['app_name']])) ?>"><i class="bi bi-cloud-download"></i></button>
                 <?php endif; ?>
                 <?php if (Rbac::can($user['role'], 'nodejs.create')): ?>
-                <button type="button" class="btn btn-sm btn-outline-secondary" title="Clone proyek ke Website/aplikasi lain" onclick="cloneOpen('nodeapp:<?= (int) $m['id'] ?>', <?= e(json_encode($m['app_name'])) ?>)"><i class="bi bi-copy"></i></button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" title="Clone proyek ke Website/aplikasi lain" data-action="cloneOpen" data-args="<?= e(json_encode(['nodeapp:' . (int) $m['id'], $m['app_name']])) ?>"><i class="bi bi-copy"></i></button>
                 <?php endif; ?>
-                <button type="button" class="btn btn-sm btn-outline-secondary" title="Settings" onclick="nodejsOpenSettings(<?= (int) $m['id'] ?>)"><i class="bi bi-gear"></i></button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" title="Settings" data-action="nodejsOpenSettings" data-args="<?= e(json_encode([(int) $m['id']])) ?>"><i class="bi bi-gear"></i></button>
                 <?php if (Rbac::can($user['role'], 'files.view')): ?>
                 <a href="/file_manager?scope=nodeapp&name=<?= urlencode($m['app_name']) ?>" class="btn btn-sm btn-outline-secondary" title="File Manager"><i class="bi bi-folder2-open"></i></a>
                 <?php endif; ?>
@@ -520,11 +520,11 @@ include __DIR__ . '/partials/deploy_progress.php';
 -->
 <div id="nodeStatusPopup" class="bg-body border rounded shadow-sm p-1 d-none" style="position:fixed; z-index:1080;">
   <div class="d-flex gap-1">
-    <button type="button" class="btn btn-sm btn-outline-success" title="Start" onclick="nodeStatusAction('start')"><i class="bi bi-play-fill"></i></button>
-    <button type="button" class="btn btn-sm btn-outline-warning" title="Restart" onclick="nodeStatusAction('restart')"><i class="bi bi-arrow-clockwise"></i></button>
-    <button type="button" class="btn btn-sm btn-outline-info" title="Reload" onclick="nodeStatusAction('reload')"><i class="bi bi-arrow-repeat"></i></button>
-    <button type="button" class="btn btn-sm btn-outline-secondary" title="Stop" onclick="nodeStatusAction('stop')"><i class="bi bi-stop-fill"></i></button>
-    <button type="button" class="btn btn-sm btn-outline-primary" title="Reset Restarts" onclick="nodeStatusAction('reset')"><i class="bi bi-arrow-counterclockwise"></i></button>
+    <button type="button" class="btn btn-sm btn-outline-success" title="Start" data-action="nodeStatusAction" data-args='["start"]'><i class="bi bi-play-fill"></i></button>
+    <button type="button" class="btn btn-sm btn-outline-warning" title="Restart" data-action="nodeStatusAction" data-args='["restart"]'><i class="bi bi-arrow-clockwise"></i></button>
+    <button type="button" class="btn btn-sm btn-outline-info" title="Reload" data-action="nodeStatusAction" data-args='["reload"]'><i class="bi bi-arrow-repeat"></i></button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" title="Stop" data-action="nodeStatusAction" data-args='["stop"]'><i class="bi bi-stop-fill"></i></button>
+    <button type="button" class="btn btn-sm btn-outline-primary" title="Reset Restarts" data-action="nodeStatusAction" data-args='["reset"]'><i class="bi bi-arrow-counterclockwise"></i></button>
   </div>
 </div>
 <?php endif; ?>
@@ -543,7 +543,7 @@ include __DIR__ . '/partials/deploy_progress.php';
   </div>
 </div>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 window.nodejsOpenSettings = function (id, tab) {
   var frame = document.getElementById('nodejsSettingsFrame');
   var page = tab === 'traffic' ? '/nodejs_traffic' : '/nodejs_settings';
@@ -564,7 +564,7 @@ window.nodejsOpenSettings = function (id, tab) {
 })();
 </script>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var input = document.getElementById('appNameInput');
   var preview = document.getElementById('appNamePathPreview');
@@ -599,7 +599,7 @@ function pctl(id, action) {
 // 'fixed' it still rendered nowhere near the trigger button inside this
 // table on a real deployment.
 var nodeStatusCurrentId = null;
-window.nodeStatusToggle = function (e, id) {
+window.nodeStatusToggle = function (e, id, btn) {
   e.stopPropagation();
   var popup = document.getElementById('nodeStatusPopup');
   if (!popup) { return; }
@@ -609,7 +609,7 @@ window.nodeStatusToggle = function (e, id) {
     return;
   }
   nodeStatusCurrentId = id;
-  var rect = e.currentTarget.getBoundingClientRect();
+  var rect = (btn || e.currentTarget).getBoundingClientRect();
   popup.classList.remove('d-none');
   var popupWidth = popup.offsetWidth || 260;
   var left = Math.min(rect.left, window.innerWidth - popupWidth - 8);
@@ -625,11 +625,18 @@ window.nodeStatusAction = function (action) {
 };
 document.addEventListener('click', function (e) {
   var popup = document.getElementById('nodeStatusPopup');
-  if (popup && !popup.classList.contains('d-none') && !e.target.closest('#nodeStatusPopup')) {
+  // Tombol pembuka ditangani nodeStatusToggle sendiri (buka/tutup/pindah).
+  if (popup && !popup.classList.contains('d-none') && !e.target.closest('#nodeStatusPopup, [data-action="nodeStatusToggle"]')) {
     popup.classList.add('d-none');
     nodeStatusCurrentId = null;
   }
 });
+// Handler tombol (CSP: tanpa onclick=, lihat "Aksi deklaratif" di app.js).
+window.PanelActions = window.PanelActions || {};
+PanelActions.nodejsOpenSettings = function (id, tab) { return window.nodejsOpenSettings(id, typeof tab === 'string' ? tab : undefined); };
+PanelActions.nodeGitPull = function (id, name) { return nodeGitPull(id, name); };
+PanelActions.nodeStatusToggle = function (id, e, el) { return window.nodeStatusToggle(e, id, el); };
+PanelActions.nodeStatusAction = function (action) { return window.nodeStatusAction(action); };
 document.addEventListener('keydown', function (e) {
   if (e.key !== 'Escape') { return; }
   var popup = document.getElementById('nodeStatusPopup');

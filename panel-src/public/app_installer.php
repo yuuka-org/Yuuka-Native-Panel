@@ -439,7 +439,7 @@ include __DIR__ . '/partials/header.php';
   </div>
 </div>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 document.getElementById('installAppModal').addEventListener('show.bs.modal', function (ev) {
   var btn = ev.relatedTarget;
   var slug = btn.getAttribute('data-slug');
@@ -757,7 +757,7 @@ document.getElementById('installAppVersionSelect').addEventListener('change', fu
 </div>
 <?php endforeach; ?>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var modal = document.getElementById('hermesNineRouterModal');
   var form = document.getElementById('hnrForm');

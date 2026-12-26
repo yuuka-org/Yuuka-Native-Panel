@@ -24,7 +24,7 @@ include __DIR__ . '/partials/header.php';
   </div>
 </div>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 // ttyd's own bundled frontend (not panel code) sets window.onbeforeunload
 // inside the iframe to warn about losing the session - since /terminal/ is
 // proxied on the SAME origin as the panel, that handler also fires (and

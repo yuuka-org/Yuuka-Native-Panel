@@ -73,7 +73,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
       <?php if ($embed): ?><input type="hidden" name="embed" value="1"><?php endif; ?>
       <div class="col-md-4">
         <label class="form-label small mb-1">Domain</label>
-        <select name="domain" class="form-select form-select-sm" onchange="this.form.submit()">
+        <select name="domain" class="form-select form-select-sm" data-autosubmit>
           <?php foreach ($domainNames as $dn): ?>
             <option value="<?= e($dn) ?>" <?= $domain === $dn ? 'selected' : '' ?>><?= e($dn) ?></option>
           <?php endforeach; ?>
@@ -81,14 +81,14 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
       </div>
       <div class="col-md-3">
         <label class="form-label small mb-1">Tipe</label>
-        <select name="type" class="form-select form-select-sm" onchange="this.form.submit()">
+        <select name="type" class="form-select form-select-sm" data-autosubmit>
           <option value="access" <?= $type === 'access' ? 'selected' : '' ?>>Access Log</option>
           <option value="error" <?= $type === 'error' ? 'selected' : '' ?>>Error Log</option>
         </select>
       </div>
       <div class="col-md-3">
         <label class="form-label small mb-1">Baris</label>
-        <select name="lines" class="form-select form-select-sm" onchange="this.form.submit()">
+        <select name="lines" class="form-select form-select-sm" data-autosubmit>
           <?php foreach ([100, 200, 500, 1000, 2000] as $l): ?>
             <option value="<?= $l ?>" <?= $lines === $l ? 'selected' : '' ?>><?= $l ?></option>
           <?php endforeach; ?>

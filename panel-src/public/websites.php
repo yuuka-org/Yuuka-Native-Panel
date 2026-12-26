@@ -107,7 +107,7 @@ include __DIR__ . '/partials/header.php';
             </td>
             <td class="text-muted small"><?= e($site['document_root']) ?></td>
             <td style="min-width:130px;">
-              <a href="javascript:void(0)" onclick="websiteOpenSettings(<?= (int) $site['id'] ?>, 'traffic')" class="text-decoration-none d-block" title="Buka Traffic Analysis">
+              <a href="#" role="button" data-action="websiteOpenSettings" data-args="<?= e(json_encode([(int) $site['id'], 'traffic'])) ?>" class="text-decoration-none d-block" title="Buka Traffic Analysis">
                 <?= TrafficService::sparkline(NginxService::trafficDaily((int) $site['id'], 14)) ?>
               </a>
             </td>
@@ -133,9 +133,9 @@ include __DIR__ . '/partials/header.php';
               </form>
               <?php endif; ?>
               <?php if (Rbac::can($user['role'], 'website.create')): ?>
-              <button type="button" class="btn btn-sm btn-outline-secondary" title="Clone proyek ke Website/Node.js lain" onclick="cloneOpen('website:<?= (int) $site['id'] ?>', <?= e(json_encode($site['domain'])) ?>)"><i class="bi bi-copy"></i></button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" title="Clone proyek ke Website/Node.js lain" data-action="cloneOpen" data-args="<?= e(json_encode(['website:' . (int) $site['id'], $site['domain']])) ?>"><i class="bi bi-copy"></i></button>
               <?php endif; ?>
-              <button type="button" class="btn btn-sm btn-outline-secondary" title="Settings" onclick="websiteOpenSettings(<?= (int) $site['id'] ?>)"><i class="bi bi-gear"></i></button>
+              <button type="button" class="btn btn-sm btn-outline-secondary" title="Settings" data-action="websiteOpenSettings" data-args="<?= e(json_encode([(int) $site['id']])) ?>"><i class="bi bi-gear"></i></button>
               <?php if (Rbac::can($user['role'], 'files.view')): ?>
               <a href="/file_manager?scope=website&name=<?= urlencode(NginxService::siteDirName($site)) ?>" class="btn btn-sm btn-outline-secondary" title="File Manager"><i class="bi bi-folder2-open"></i></a>
               <?php endif; ?>
@@ -243,7 +243,9 @@ include __DIR__ . '/partials/header.php';
   </div>
 </div>
 
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
+window.PanelActions = window.PanelActions || {};
+PanelActions.websiteOpenSettings = function (id, tab) { return window.websiteOpenSettings(id, typeof tab === 'string' ? tab : undefined); };
 window.websiteOpenSettings = function (id, tab) {
   var frame = document.getElementById('websiteSettingsFrame');
   var page = tab === 'traffic' ? '/website_traffic' : '/website_settings';

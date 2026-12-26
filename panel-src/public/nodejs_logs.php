@@ -84,13 +84,13 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
 <form method="get" class="d-flex gap-2 mb-3 flex-wrap align-items-center">
   <input type="hidden" name="id" value="<?= (int) $id ?>">
   <?php if ($embed): ?><input type="hidden" name="embed" value="1"><?php endif; ?>
-  <select name="file" class="form-select" style="max-width:260px" onchange="this.form.submit()">
+  <select name="file" class="form-select" style="max-width:260px" data-autosubmit>
     <option value="">Log saat ini (live)</option>
     <?php foreach ($archives as $a): ?>
       <option value="<?= e($a['file']) ?>" <?= $a['file'] === $archiveFile ? 'selected' : '' ?>>Run sebelumnya - <?= e($a['label']) ?></option>
     <?php endforeach; ?>
   </select>
-  <select name="lines" class="form-select" style="max-width:160px" onchange="this.form.submit()">
+  <select name="lines" class="form-select" style="max-width:160px" data-autosubmit>
     <?php foreach ([50, 100, 150, 300, 500, 1000] as $opt): ?>
       <option value="<?= $opt ?>" <?= $opt === $lines ? 'selected' : '' ?>><?= $opt ?> baris</option>
     <?php endforeach; ?>
@@ -106,7 +106,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
 </div>
 
 <?php if (!$viewingArchive): ?>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var box = document.getElementById('logViewerBox');
   var badge = document.getElementById('logLiveBadge');

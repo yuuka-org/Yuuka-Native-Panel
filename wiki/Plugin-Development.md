@@ -108,8 +108,26 @@ $pageTitle = 'Contoh Plugin';
 require APP_PATH . '/public/partials/header.php';
 ?>
 <h4>Halo dari plugin!</h4>
+<button type="button" class="btn btn-primary" data-action="contohSapa" data-args='["dunia"]'>Sapa</button>
+<script nonce="<?= e(csp_nonce()) ?>">
+PanelActions.contohSapa = function (nama) { alert('Halo ' + nama); };
+</script>
 <?php require APP_PATH . '/public/partials/footer.php'; ?>
 ```
+
+**Content-Security-Policy.** Halaman panel memblokir skrip inline tanpa
+nonce dan semua aset dari domain luar (lihat [Model
+Keamanan](Keamanan.md#content-security-policy--aset-self-hosted)). Di
+halaman plugin, `script-src` dilonggarkan dengan `'unsafe-inline'` supaya
+plugin lama tetap jalan. Meski begitu, sebaiknya:
+
+- beri `nonce="<?= e(csp_nonce()) ?>"` di setiap `<script>` inline;
+- pakai `data-action` + `PanelActions` (atau `addEventListener`) sebagai
+  ganti `onclick=`;
+- simpan CSS/JS/font/gambar di folder plugin atau `public/assets/`. CDN
+  tetap diblokir di halaman plugin (`default-src 'self'`), begitu juga
+  `fetch()` ke domain luar (`connect-src 'self'`). Request keluar harus
+  lewat PHP/`bin/` plugin di server.
 
 ## Menyimpan state plugin
 

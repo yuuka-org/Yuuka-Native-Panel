@@ -434,3 +434,71 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   });
 });
+
+// ---------------------------------------------------------------------
+// Aksi deklaratif - pengganti handler inline (onclick="...", onchange=...)
+// yang diblokir Content-Security-Policy panel (lihat app/helpers/csp.php).
+// Didelegasikan dari document, jadi juga berlaku untuk HTML yang dimuat
+// lewat fetch (mis. tampilan File Manager).
+//
+//   data-action="nama" [data-args='[1,"x"]']
+//       klik -> PanelActions.nama(...args, event, elemen). Hanya fungsi yang
+//       didaftarkan halaman sendiri ke window.PanelActions yang bisa
+//       dipanggil (bukan sembarang fungsi global seperti eval).
+//   data-action-change="nama" [data-args]   sama, saat event change
+//   data-autosubmit                          change -> form.submit()
+//   data-confirm-click="Pesan?"              klik dibatalkan bila tidak dikonfirmasi
+//   data-set-value="#selector" data-value="x"  klik -> isi nilai input
+//   data-prevent-submit                      form tidak pernah di-submit
+// ---------------------------------------------------------------------
+window.PanelActions = window.PanelActions || {};
+(function () {
+  function callAction(name, el, e) {
+    var fn = Object.prototype.hasOwnProperty.call(window.PanelActions, name) ? window.PanelActions[name] : null;
+    if (typeof fn !== 'function') { return; }
+    var args = [];
+    var raw = el.getAttribute('data-args');
+    if (raw) {
+      try { args = JSON.parse(raw); } catch (err) { args = []; }
+      if (!Array.isArray(args)) { args = [args]; }
+    }
+    return fn.apply(el, args.concat([e, el]));
+  }
+
+  document.addEventListener('click', function (e) {
+    var confirmEl = e.target.closest('[data-confirm-click]');
+    if (confirmEl && !confirm(confirmEl.getAttribute('data-confirm-click'))) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    var setEl = e.target.closest('[data-set-value]');
+    if (setEl) {
+      var target = document.querySelector(setEl.getAttribute('data-set-value'));
+      if (target) { target.value = setEl.getAttribute('data-value') || ''; }
+    }
+    var actEl = e.target.closest('[data-action]');
+    if (actEl) {
+      if (actEl.tagName === 'A') { e.preventDefault(); }
+      callAction(actEl.getAttribute('data-action'), actEl, e);
+    }
+  });
+
+  document.addEventListener('change', function (e) {
+    var el = e.target;
+    if (!el || !el.closest) { return; }
+    if (el.hasAttribute('data-autosubmit') && el.form) {
+      el.form.submit();
+      return;
+    }
+    if (el.hasAttribute('data-action-change')) {
+      callAction(el.getAttribute('data-action-change'), el, e);
+    }
+  });
+
+  document.addEventListener('submit', function (e) {
+    if (e.target && e.target.hasAttribute && e.target.hasAttribute('data-prevent-submit')) {
+      e.preventDefault();
+    }
+  }, true);
+})();

@@ -71,7 +71,7 @@ include __DIR__ . '/partials/header.php';
               <?= Csrf::field() ?>
               <input type="hidden" name="action" value="role">
               <input type="hidden" name="id" value="<?= (int) $u['id'] ?>">
-              <select name="role" class="form-select form-select-sm" onchange="this.form.submit()" <?= (int) $u['id'] === $user['id'] ? 'disabled' : '' ?>>
+              <select name="role" class="form-select form-select-sm" data-autosubmit <?= (int) $u['id'] === $user['id'] ? 'disabled' : '' ?>>
                 <?php foreach ($roles as $r): ?><option value="<?= e($r) ?>" <?= $r === $u['role'] ? 'selected' : '' ?>><?= e(ucfirst($r)) ?></option><?php endforeach; ?>
               </select>
             </form>

@@ -468,6 +468,25 @@ yang macet, atau data yang sangat besar. Cek durasi panggilan sebelumnya di
 ulangi lewat SSH bila memang perlu lebih lama, mis. `pm2 kill` sebagai
 `nodeapps` saat PM2 macet, atau `git -C <folder> pull` manual.
 
+## Tombol panel tidak bereaksi / Console: `Refused to execute inline script`
+
+Penyebabnya Content-Security-Policy panel (lihat [Model
+Keamanan](Keamanan.md#content-security-policy--aset-self-hosted)). Panel
+inti sudah lolos tes tanpa pelanggaran, jadi biasanya ini datang dari salah
+satu sumber berikut:
+
+- **Plugin atau kustomisasi** yang memakai `onclick=`, `javascript:` atau
+  aset dari CDN. Ganti dengan `data-action` + `PanelActions` dan simpan
+  asetnya di server sendiri.
+- **Ekstensi browser** yang menyisipkan skrip. Pesan di Console menyebut
+  `chrome-extension://...` atau sejenisnya, dan aman diabaikan.
+- **Cache browser** yang masih menyimpan halaman versi lama (sebelum
+  update). Coba hard reload (Ctrl+Shift+R).
+
+Untuk memastikan masalahnya memang dari CSP, isi `CSP_MODE=report-only` di
+`/opt/server-panel/.env`. Browser lalu hanya mencatat pelanggaran tanpa
+memblokir. Kembalikan ke `enforce` setelah selesai.
+
 ## Panel/website tidak bisa dibuka dari satu IP saja (timeout atau 403)
 
 Kemungkinan besar IP itu diblokir Fail2ban (terlalu sering salah password

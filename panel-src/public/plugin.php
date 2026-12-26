@@ -28,6 +28,11 @@ if ($routeFile === null) {
     exit('Halaman plugin tidak ditemukan');
 }
 
+// Kode plugin dipercaya penuh (berjalan sebagai root lewat plugin-exec) dan
+// boleh memakai <script> inline tanpa nonce - CSP dilonggarkan di halaman
+// plugin saja. Plugin baru sebaiknya tetap memakai csp_nonce().
+csp_send(true);
+
 $pageTitle = (string) ($plugin['manifest']['name'] ?? $slug);
 $currentPlugin = $plugin;
 // The plugin's own page runs in THIS scope - every panel helper/service

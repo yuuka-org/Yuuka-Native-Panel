@@ -54,7 +54,7 @@ include __DIR__ . '/partials/header.php';
 <form method="get" class="row g-2 mb-3 align-items-end">
   <div class="col-md-3">
     <label class="form-label small">Sumber Log</label>
-    <select name="source" id="sourceSelect" class="form-select" onchange="this.form.submit()">
+    <select name="source" id="sourceSelect" class="form-select" data-autosubmit>
       <option value="deployment" <?= $source === 'deployment' ? 'selected' : '' ?>>Deployment (installer)</option>
       <option value="panel" <?= $source === 'panel' ? 'selected' : '' ?>>Panel application error</option>
       <option value="nginx_access" <?= $source === 'nginx_access' ? 'selected' : '' ?>>Nginx Access Log</option>

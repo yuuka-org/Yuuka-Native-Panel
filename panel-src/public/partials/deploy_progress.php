@@ -58,7 +58,7 @@ $deployBadge = static fn (string $state): string => match ($state) {
 </div>
 <?php endforeach; ?>
 <?php if (!defined('YP_DEPLOY_PROGRESS_JS')): define('YP_DEPLOY_PROGRESS_JS', true); ?>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var badges = {
     running: '<span class="badge text-bg-primary" data-deploy-badge><span class="spinner-border spinner-border-sm me-1" style="width:.7rem;height:.7rem"></span>Berjalan</span>',

@@ -15,7 +15,7 @@ $pageTitle = $pageTitle ?? 'Yuuka Panel';
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title><?= e($pageTitle) ?></title>
-<script>
+<script nonce="<?= e(csp_nonce()) ?>">
 (function () {
   var theme = localStorage.getItem('yuuka-theme') || 'light';
   document.documentElement.setAttribute('data-bs-theme', theme);
