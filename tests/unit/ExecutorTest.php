@@ -25,10 +25,19 @@ final class ExecutorTest extends TestCase
         self::assertSame('args=$(id) a;b c d', trim($res['output']), 'metakarakter tidak pernah ditafsirkan shell');
     }
 
+    public function testOutputNonRawDiTrimRawTidak(): void
+    {
+        $payload = "\n  isi  \n\0";
+        self::assertSame('isi', Executor::run(self::OP, ['stdin'], $payload, 10)['output']);
+        self::assertSame($payload, Executor::run('files-read', ['stdin'], $payload, 10)['output']);
+    }
+
     public function testStdinUtuh(): void
     {
+        // Subcommand RAW: output non-raw di-trim(), dan byte acak di ujung
+        // payload bisa saja spasi/newline/NUL (dulu tes ini gagal ~5% run).
         $payload = random_bytes(2_000_000);
-        $res = Executor::run(self::OP, ['stdin'], $payload, 30);
+        $res = Executor::run('files-read', ['stdin'], $payload, 30);
         self::assertTrue($res['ok']);
         self::assertSame(strlen($payload), strlen($res['output']));
         self::assertSame(md5($payload), md5($res['output']));
