@@ -535,6 +535,56 @@ Database: kolom `nodejs_apps.runtime` (`node`/`python`) dan
 `python_version` (migrasi `2026122600_python_apps.sql`); `node_version` app
 Python dikosongkan.
 
+## Go & Bun Apps (`/golang`, `/bun`)
+
+Tab **Go** dan **Bun** di samping Python, halaman dan mesin yang sama
+(`public/golang.php` / `bun.php` meng-include `nodejs.php`; PM2 di bawah
+`nodeapps`, domain/SSL, env, worker, log, git pull dengan build & restart
+otomatis, clone, backup). Keduanya **satu versi untuk seluruh server**,
+dipasang dari **Sistem > Tools** (atau `sudo yp tool install go|bun`):
+
+- **Go**: toolchain resmi dari `proxy.golang.org` (modul
+  `golang.org/toolchain`), dicek hash `h1:` terhadap `sum.golang.org`,
+  dipasang di `/usr/local/go` (root), symlink `go`/`gofmt` di
+  `/usr/local/bin`.
+- **Bun**: binary rilis GitHub `oven-sh/bun`, dicek dengan
+  `SHASUMS256.txt` rilis yang sama, di `/usr/local/bin/bun` (+ `bunx`).
+  CPU tanpa AVX2 memakai build `baseline`.
+
+Versi terpasang disimpan di settings `go_version` / `bun_version` (sinkron
+dari `yp` dan halaman Sistem). Form Tambah Aplikasi menonaktifkan tombol
+Deploy selama runtime-nya belum terpasang.
+
+**Aplikasi Go**
+- Start command = `<binary> [argumen]`, binary relatif ke folder app
+  (default `bin/app`; bukan file `.go`/`go.mod`). PM2 menjalankan binary itu
+  langsung (`interpreter: none`), `$PORT` diganti port aplikasi, env `PORT`
+  juga ada.
+- **Tiap deploy dibangun ulang** sebagai `nodeapps`: build command (kalau
+  diisi, mis. `go mod tidy`) dulu, lalu `go build -o <binary> .`. Kalau build
+  command sendiri berisi `go build` (mis. `go build -o bin/app
+  ./cmd/server`), build default dilewati. Cache modul/build di
+  `~nodeapps/go` dan `~nodeapps/.cache/go-build`; `GOFLAGS=-buildvcs=false`.
+- `go.sum` sebaiknya ikut di repo; kalau belum ada, deploy gagal dengan
+  petunjuk (isi build command `go mod tidy`).
+- App kosong mendapat placeholder `main.go` + `go.mod` (bertanda
+  `yuuka-default-index`). `main.go` placeholder dihapus otomatis begitu ada
+  `go.mod` sendiri atau file `.go` lain, jadi tidak bentrok dengan kode asli.
+- Worker: binary lain, mis. `bin/worker` (dibangun lewat build command),
+  atau binary yang sama dengan argumen berbeda.
+
+**Aplikasi Bun**
+- Start command = argumen untuk `bun`: `index.ts`, `src/index.ts`,
+  `run start` (script di `package.json`). PM2 menjalankan
+  `/usr/local/bin/bun` (`interpreter: none`). NODE_ENV tetap dipakai.
+- Tiap deploy: `bun install` kalau ada `package.json`, lalu build command
+  (mis. `bun run build`) dengan `node_modules/.bin` di PATH.
+- App kosong dengan start `*.ts`/`*.js` mendapat placeholder `Bun.serve`.
+
+Keduanya selalu 1 proses fork. **Terminal** mengenali project Go
+(`go.mod`) / Bun (`bun.lock`, `bunfig.toml`) di prompt; cache Go/Bun di
+sandbox ada di `/tmp`.
+
 ## App Installer
 
 Katalog aplikasi siap pakai (`AppCatalog`, data saja) - satu form
@@ -1169,7 +1219,7 @@ dari pilihan ini. Aturan untuk tampilan baru masuk ke `graphite.css`;
 Di bawah "Status & Restart Layanan": tambah versi PHP (7.4-8.4), Node.js
 (18/20/22/24) atau Python (3.10–3.15, lewat uv) yang belum terpasang, update ke patch terbaru (satu versi atau
 semua), jadikan versi tertentu default, dan pasang/update/hapus tool CLI
-(Composer, WP-CLI). Pekerjaan berjalan di background; progres tampil di
+(Composer, WP-CLI, Go, Bun). Pekerjaan berjalan di background; progres tampil di
 "Log Tugas" dan halaman memuat ulang sendiri saat selesai. Hanya satu tugas
 berjalan sekali waktu. Setelah versi PHP ditambah, langsung muncul sebagai
 pilihan di Website; versi Node.js baru di Tambah/Edit Aplikasi Node.js.

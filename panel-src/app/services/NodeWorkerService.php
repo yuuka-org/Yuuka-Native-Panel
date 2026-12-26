@@ -396,6 +396,13 @@ final class NodeWorkerService
                 $script = $parts[0];
                 $args = $parts[1] ?? '';
             }
+            // Bun app: entries run /usr/local/bin/bun with the arguments
+            // (nodejs_bun_entry()) - stored as script = first argument.
+            if (NodeService::runtimeOf($app) === 'bun' && $script === '/usr/local/bin/bun' && is_string($args) && trim($args) !== '') {
+                $parts = explode(' ', trim($args), 2);
+                $script = $parts[0];
+                $args = $parts[1] ?? '';
+            }
             $instances = $entry['instances'] ?? 1;
             $execMode = (string) ($entry['exec_mode'] ?? 'fork');
             $execMode = str_starts_with($execMode, 'cluster') ? 'cluster' : 'fork';

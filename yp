@@ -100,7 +100,7 @@ Pemakaian: yp <aksi> <target> [args...]
   yp php <list|add|update|default> [versi]   (mis. yp php add 8.2, yp php update all, yp php default 8.3)
   yp node <list|add|update|default> [major]  (mis. yp node add 22, yp node update all, yp node default 22)
   yp python <list|add|update> [versi]  (mis. yp python add 3.13, yp python update all) - lewat uv, untuk aplikasi Python
-  yp tool <list|install|update|remove> [composer|wp-cli]
+  yp tool <list|install|update|remove> [composer|wp-cli|go|bun]
   yp help
 USAGE
 }
@@ -753,22 +753,26 @@ runtime_load_modules() {
 # Menulis daftar versi terpasang + default ke tabel settings, supaya halaman panel
 # (pool PHP-FPM panel tidak boleh membaca /etc/php atau nvm langsung) selalu akurat.
 runtime_sync_settings() {
-    local php_csv php_def node_csv node_def py_csv
+    local php_csv php_def node_csv node_def py_csv go_v bun_v
     php_csv=$(module_php_installed_list | paste -sd, -)
     php_def=$(module_php_current_default || true)
     node_csv=$(module_nodejs_installed_majors | paste -sd, -)
     node_def=$(module_nodejs_current_default || true)
     py_csv=$(module_python_installed_minors | paste -sd, -)
+    go_v=$(module_tools_version go); bun_v=$(module_tools_version bun)
+    [[ "$go_v" =~ ^[0-9.]*$ ]] || go_v=""
+    [[ "$bun_v" =~ ^[0-9.]*$ ]] || bun_v=""
     [[ "$php_csv" =~ ^[0-9.,]*$ && "$php_def" =~ ^[0-9.]*$ && "$node_csv" =~ ^[0-9,]*$ && "$node_def" =~ ^[0-9]*$ && "$py_csv" =~ ^[0-9.,]*$ ]] \
         || { log_warn "Format daftar versi tidak terduga - settings tidak diperbarui"; return 1; }
     mysql_root "$PANEL_DB_NAME" -e \
         "INSERT INTO settings (setting_key, setting_value) VALUES
            ('php_installed_versions', '${php_csv}'), ('php_default_version', '${php_def}'),
            ('node_installed_versions', '${node_csv}'), ('node_default_version', '${node_def}'),
-           ('python_installed_versions', '${py_csv}')
+           ('python_installed_versions', '${py_csv}'),
+           ('go_version', '${go_v}'), ('bun_version', '${bun_v}')
          ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value);" \
         >>"$INSTALL_LOG_FILE" 2>&1 || { log_warn "Gagal menyimpan daftar versi ke database panel"; return 1; }
-    log_ok "Settings panel diperbarui (PHP: ${php_csv:-none} default ${php_def:-?}; Node.js: ${node_csv:-none} default ${node_def:-?}; Python: ${py_csv:-none})"
+    log_ok "Settings panel diperbarui (PHP: ${php_csv:-none} default ${php_def:-?}; Node.js: ${node_csv:-none} default ${node_def:-?}; Python: ${py_csv:-none}; Go: ${go_v:-none}; Bun: ${bun_v:-none})"
 }
 
 cmd_php() {
@@ -843,9 +847,14 @@ cmd_tool() {
                 if module_tools_installed "$t"; then log_ok "${t}: $(module_tools_version "$t")"; else log_info "${t}: belum terpasang"; fi
             done
             ;;
-        install) [[ -n "$arg" ]] || die "Sebutkan tool: ${TOOLS_CATALOG[*]}"; module_tools_install "$arg" ;;
-        update)  [[ -n "$arg" ]] || die "Sebutkan tool: ${TOOLS_CATALOG[*]}"; module_tools_update "$arg" ;;
-        remove)  [[ -n "$arg" ]] || die "Sebutkan tool: ${TOOLS_CATALOG[*]}"; module_tools_remove "$arg" ;;
+        install|update|remove)
+            [[ -n "$arg" ]] || die "Sebutkan tool: ${TOOLS_CATALOG[*]}"
+            local rc=0
+            "module_tools_${sub}" "$arg" || rc=$?
+            # Go/Bun dipakai aplikasi - versinya disimpan di settings panel.
+            [[ "$arg" == "go" || "$arg" == "bun" ]] && { runtime_sync_settings || true; }
+            return $rc
+            ;;
         *) usage; exit 2 ;;
     esac
 }

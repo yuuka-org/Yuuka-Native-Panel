@@ -316,7 +316,7 @@ $rtBtn = static function (string $kind, string $task, string $arg, string $label
                   <?= $rtBtn('tool', 'install', $key, '<i class="bi bi-download me-1"></i>Install', 'btn-outline-success', "Pasang {$label}?", $runtimeBusy) ?>
                 <?php else: ?>
                   <?= $rtBtn('tool', 'update', $key, 'Update', 'btn-outline-primary', "Update {$label} ke versi terbaru?", $runtimeBusy) ?>
-                  <?= $rtBtn('tool', 'remove', $key, 'Hapus', 'btn-outline-danger', "Hapus {$label} dari server?", $runtimeBusy) ?>
+                  <?= $rtBtn('tool', 'remove', $key, 'Hapus', 'btn-outline-danger', in_array($key, ['go', 'bun'], true) ? "Hapus {$label} dari server? Aplikasi {$label} tidak bisa di-deploy ulang sampai dipasang lagi" . ($key === 'bun' ? ' (dan berhenti saat restart)' : '') . '.' : "Hapus {$label} dari server?", $runtimeBusy) ?>
                 <?php endif; ?>
               </span>
               <?php endif; ?>

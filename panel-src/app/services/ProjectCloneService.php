@@ -27,7 +27,7 @@ final class ProjectCloneService
             $out['nodeapp:' . $app['id']] = [
                 'kind' => 'nodeapp', 'id' => (int) $app['id'],
                 'dir' => (string) $app['app_name'],
-                'label' => 'Node.js - ' . $app['app_name'],
+                'label' => NodeService::RUNTIMES[NodeService::runtimeOf($app)] . ' - ' . $app['app_name'],
             ];
         }
         return $out;

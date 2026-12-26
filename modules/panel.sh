@@ -687,6 +687,13 @@ module_panel_write_settings() {
         py_csv=$(module_python_installed_minors | paste -sd, -)
         [[ "$py_csv" =~ ^[0-9.,]+$ ]] && node_sql+=", ('python_installed_versions', '${py_csv}')"
     fi
+    if declare -F module_tools_version >/dev/null; then
+        local tv t
+        for t in go bun; do
+            tv=$(module_tools_version "$t")
+            [[ "$tv" =~ ^[0-9.]+$ ]] && node_sql+=", ('${t}_version', '${tv}')"
+        done
+    fi
 
     mysql -u root "$PANEL_APP_DB_NAME" -e \
         "INSERT INTO settings (setting_key, setting_value) VALUES ('php_installed_versions', '${versions_csv}'), ('php_default_version', '${PHP_DEFAULT_VERSION}')${node_sql}

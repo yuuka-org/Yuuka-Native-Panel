@@ -95,7 +95,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
     <p class="text-muted mb-0">Nilai secret disamarkan secara default. Tidak pernah dicatat ke log.</p>
   </div>
   <div class="d-flex gap-2">
-    <a href="<?= NodeService::isPython($app) ? '/python' : '/nodejs' ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+    <a href="<?= NodeService::listUrl($app) ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
     <a href="/nodejs_env?id=<?= (int) $id ?>&export=1" class="btn btn-outline-primary"><i class="bi bi-download me-1"></i>Export .env</a>
     <?php if (Rbac::can($user['role'], 'nodejs.control')): ?>
     <form method="post"><?= Csrf::field() ?><input type="hidden" name="action" value="apply">

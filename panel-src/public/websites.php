@@ -61,11 +61,7 @@ include __DIR__ . '/partials/header.php';
 ?>
 
 <?php if (Rbac::can($user['role'], 'nodejs.view')): ?>
-<div class="btn-group mb-3 subnav">
-  <a href="/websites" class="btn btn-sm btn-primary" aria-current="page"><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/php.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">PHP</a>
-  <a href="/nodejs" class="btn btn-sm btn-outline-secondary"><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/nodedotjs.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Node.js</a>
-  <a href="/python" class="btn btn-sm btn-outline-secondary"><img src="https://cdn.jsdelivr.net/npm/simple-icons@v13/icons/python.svg" alt="" style="width:1em;height:1em;vertical-align:-0.125em;" class="me-1">Python</a>
-</div>
+<?php $subnavActive = 'php'; include __DIR__ . '/partials/app_subnav.php'; ?>
 <?php endif; ?>
 
 <div class="d-flex justify-content-between align-items-center mb-4">

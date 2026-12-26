@@ -20,6 +20,8 @@ final class RuntimeService
     public const TOOLS = [
         'composer' => 'Composer',
         'wp-cli' => 'WP-CLI',
+        'go' => 'Go',
+        'bun' => 'Bun',
     ];
 
     /**
@@ -78,6 +80,13 @@ final class RuntimeService
         ];
         foreach ($pairs as $key => $value) {
             if ($value !== '' && SettingsService::get($key) !== $value) {
+                SettingsService::set($key, $value);
+            }
+        }
+        // Go/Bun (Sistem > Tools): kosong = sudah dihapus, ikut disimpan.
+        foreach (['go' => 'go_version', 'bun' => 'bun_version'] as $tool => $key) {
+            $value = (string) ($status['tools'][$tool] ?? '');
+            if (preg_match('/^[0-9.]*$/', $value) && SettingsService::get($key) !== $value) {
                 SettingsService::set($key, $value);
             }
         }

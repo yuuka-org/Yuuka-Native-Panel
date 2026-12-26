@@ -120,6 +120,25 @@ final class Validator
             && (bool) preg_match('#^[A-Za-z0-9_./:=,@+$-]+( [A-Za-z0-9_./:=,@+$-]+)*$#', $value);
     }
 
+    /**
+     * Go app: "<binary> [args]" - the binary is a path relative to the app
+     * folder (built by `go build -o <binary>`), arguments as for Python.
+     */
+    public static function goStartCommand(string $value): bool
+    {
+        $bin = explode(' ', $value, 2)[0];
+        return self::pythonStartCommand($value)
+            && (bool) preg_match('#^(\./)?[A-Za-z0-9_][A-Za-z0-9_./-]*$#', $bin) && !str_ends_with($bin, '/')
+            // the binary is `go build -o` output - never a source/module file
+            && !preg_match('#(\.go|(^|/)go\.(mod|sum))$#', $bin);
+    }
+
+    /** Bun app: arguments for `bun` (index.ts, run start, --hot src/index.ts). */
+    public static function bunStartCommand(string $value): bool
+    {
+        return self::pythonStartCommand($value);
+    }
+
     public static function buildCommand(string $value): bool
     {
         return (bool) preg_match('/^[a-zA-Z0-9_.\/ -]{1,255}$/', $value);

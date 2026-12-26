@@ -38,16 +38,104 @@ final class NodeService
         ));
     }
 
+    /**
+     * Runtime aplikasi (kolom nodejs_apps.runtime) => label. Semua memakai
+     * mesin yang sama (PM2 di bawah nodeapps, proxy Nginx, domain/SSL, env,
+     * worker, log, git); bedanya di cara proses dijalankan & disiapkan.
+     */
+    public const RUNTIMES = ['node' => 'Node.js', 'python' => 'Python', 'go' => 'Go', 'bun' => 'Bun'];
+
+    /** Halaman daftar tiap runtime (tab di Website). */
+    public const RUNTIME_PAGES = ['node' => '/nodejs', 'python' => '/python', 'go' => '/golang', 'bun' => '/bun'];
+
+    public static function runtimeOf(array $app): string
+    {
+        $runtime = (string) ($app['runtime'] ?? 'node');
+        return isset(self::RUNTIMES[$runtime]) ? $runtime : 'node';
+    }
+
     /** Python app (runtime "python") - same PM2/Nginx machinery, own .venv. */
     public static function isPython(array $app): bool
     {
-        return ($app['runtime'] ?? 'node') === 'python';
+        return self::runtimeOf($app) === 'python';
     }
 
-    /** 5th pm2-deploy argument: the app's Python version, '' for Node.js apps. */
-    private static function pythonArg(array $app): string
+    public static function listUrl(array $app): string
     {
-        return self::isPython($app) ? (string) ($app['python_version'] ?? '') : '';
+        return self::RUNTIME_PAGES[self::runtimeOf($app)];
+    }
+
+    /**
+     * Versi Go / Bun sistem (Sistem > Tools) dari settings `go_version` /
+     * `bun_version` (disinkronkan yp & halaman Sistem). '' = belum terpasang.
+     */
+    public static function toolVersion(string $runtime): string
+    {
+        if (!in_array($runtime, ['go', 'bun'], true)) {
+            return '';
+        }
+        $v = trim(SettingsService::get("{$runtime}_version"));
+        return preg_match('/^[0-9][0-9.]*$/', $v) ? $v : '';
+    }
+
+    /** "Python 3.13" / "Go 1.27.5" / "Node.js 22" - label singkat untuk daftar & log. */
+    public static function runtimeLabel(array $app): string
+    {
+        return match (self::runtimeOf($app)) {
+            'python' => 'py' . (string) ($app['python_version'] ?? ''),
+            'go' => 'go',
+            'bun' => 'bun',
+            default => 'v' . (string) ($app['node_version'] ?? ''),
+        };
+    }
+
+    /** 5th pm2-deploy argument: Python version, "go" / "bun", '' for Node.js apps. */
+    private static function runtimeArg(array $app): string
+    {
+        return match (self::runtimeOf($app)) {
+            'python' => (string) ($app['python_version'] ?? ''),
+            'go' => 'go',
+            'bun' => 'bun',
+            default => '',
+        };
+    }
+
+    /**
+     * Go apps are (re)built on every deploy, so the app's own build command
+     * is always passed (else the default `go build -o <binary> .` runs).
+     */
+    private static function deployBuildCommand(array $app, ?string $buildCommand): ?string
+    {
+        if ($buildCommand === null && self::runtimeOf($app) === 'go') {
+            return ($app['build_command'] ?? '') !== '' ? (string) $app['build_command'] : null;
+        }
+        return $buildCommand;
+    }
+
+    /** Validasi start command per runtime, pesan error bila tidak valid ('' = valid). */
+    private static function startCommandError(string $runtime, string $startCommand): string
+    {
+        return match ($runtime) {
+            'python' => Validator::pythonStartCommand($startCommand) ? ''
+                : 'Start command Python tidak valid (contoh: app.py atau -m uvicorn main:app --port $PORT)',
+            'go' => Validator::goStartCommand($startCommand) ? ''
+                : 'Start command Go tidak valid (contoh: bin/app atau bin/app --port $PORT)',
+            'bun' => Validator::bunStartCommand($startCommand) ? ''
+                : 'Start command Bun tidak valid (contoh: index.ts atau run start)',
+            default => Validator::relativeScriptPath($startCommand) ? '' : 'Start command tidak valid',
+        };
+    }
+
+    /** Runtime belum bisa dipakai ('' = siap). */
+    private static function runtimeMissingError(string $runtime, string $pythonVersion): string
+    {
+        return match ($runtime) {
+            'python' => in_array($pythonVersion, self::allowedPythonVersions(), true) ? ''
+                : 'Versi Python belum terpasang - tambahkan di Sistem > Python',
+            'go', 'bun' => self::toolVersion($runtime) !== '' ? ''
+                : self::RUNTIMES[$runtime] . ' belum terpasang - pasang di Sistem > Tools',
+            default => '',
+        };
     }
 
     /** @return array<int,array<string,mixed>> panel-registered apps */
@@ -164,32 +252,33 @@ final class NodeService
         string $runtime = 'node',
         string $pythonVersion = ''
     ): array {
-        $isPython = $runtime === 'python';
-        if (!in_array($runtime, ['node', 'python'], true)) {
+        if (!isset(self::RUNTIMES[$runtime])) {
             throw new InvalidArgumentException('Runtime tidak dikenal');
         }
-        if ($isPython) {
-            // Python: no Node.js version, one PM2 process (fork); the start
-            // command is arguments for the app's .venv/bin/python.
-            if (!in_array($pythonVersion, self::allowedPythonVersions(), true)) {
-                throw new InvalidArgumentException('Versi Python belum terpasang - tambahkan di Sistem > Python');
-            }
-            if (!Validator::pythonStartCommand($startCommand)) {
-                throw new InvalidArgumentException('Start command Python tidak valid (contoh: app.py atau -m uvicorn main:app --port $PORT)');
+        $isNode = $runtime === 'node';
+        if ($runtime !== 'python') {
+            $pythonVersion = '';
+        }
+        if (!$isNode) {
+            // Python / Go / Bun: no Node.js version, one PM2 process (fork).
+            // The start command is arguments for .venv/bin/python, the Go
+            // binary + its arguments, or arguments for bun.
+            $missing = self::runtimeMissingError($runtime, $pythonVersion);
+            if ($missing !== '') {
+                throw new InvalidArgumentException($missing);
             }
             $nodeVersion = '';
             $execMode = 'fork';
             $instances = 1;
-        } else {
-            $pythonVersion = '';
         }
+        $startError = self::startCommandError($runtime, $startCommand);
         if (!Validator::appName($appName)) {
             throw new InvalidArgumentException('Nama aplikasi tidak valid (huruf, angka, - dan _ saja)');
         }
         if ($domain !== '' && !Validator::domain($domain)) {
             throw new InvalidArgumentException('Domain tidak valid');
         }
-        if (!$isPython && !in_array($nodeVersion, self::allowedNodeVersions(), true)) {
+        if ($isNode && !in_array($nodeVersion, self::allowedNodeVersions(), true)) {
             throw new InvalidArgumentException('Versi Node.js tidak didukung');
         }
         if (!in_array($execMode, self::ALLOWED_EXEC_MODES, true)) {
@@ -198,8 +287,8 @@ final class NodeService
         if (!Validator::port($port)) {
             throw new InvalidArgumentException('Port harus di antara 1024-65535');
         }
-        if (!$isPython && !Validator::relativeScriptPath($startCommand)) {
-            throw new InvalidArgumentException('Start command tidak valid');
+        if ($startError !== '') {
+            throw new InvalidArgumentException($startError);
         }
         if ($buildCommand !== null && $buildCommand !== '' && !Validator::buildCommand($buildCommand)) {
             throw new InvalidArgumentException('Build command mengandung karakter tidak diizinkan');
@@ -237,7 +326,7 @@ final class NodeService
 
         $ecosystem = nodejs_build_ecosystem_config(
             $pm2Name, $cwd, $startCommand, $instances, $execMode,
-            $autorestart, $watch, $maxMemoryRestart, $nodeEnv, $env, [], $isPython
+            $autorestart, $watch, $maxMemoryRestart, $nodeEnv, $env, [], $runtime
         );
 
         // Build command is intentionally NOT run here, even though it's
@@ -259,7 +348,12 @@ final class NodeService
             $cloned = true;
         }
 
-        $deploy = nodejs_pm2_deploy($pm2Name, $ecosystem, $nodeVersion, null, [], $pythonVersion);
+        // Python/Go/Bun: a freshly cloned repo already has its code, so its
+        // build command runs right away (Go would otherwise try the default
+        // `go build .`, which fails for e.g. ./cmd/server layouts).
+        $runtimeArg = self::runtimeArg(['runtime' => $runtime, 'python_version' => $pythonVersion]);
+        $firstBuild = $cloned && !$isNode && $buildCommand !== null && $buildCommand !== '' ? $buildCommand : null;
+        $deploy = nodejs_pm2_deploy($pm2Name, $ecosystem, $nodeVersion, $firstBuild, [], $runtimeArg);
         if (!$deploy['ok']) {
             if ($cloned) {
                 Executor::run('fs-remove-nodeapp', [$appName], null, 30);
@@ -278,7 +372,7 @@ final class NodeService
         $stmt->execute([
             'app_name' => $appName, 'pm2_name' => $pm2Name, 'domain' => $domain ?: null,
             'project_path' => $cwd, 'runtime' => $runtime, 'node_version' => $nodeVersion,
-            'python_version' => $isPython ? $pythonVersion : null, 'port' => $port,
+            'python_version' => $runtime === 'python' ? $pythonVersion : null, 'port' => $port,
             'start_command' => $startCommand, 'build_command' => $buildCommand ?: null,
             'instances' => $instances, 'exec_mode' => $execMode, 'autorestart' => $autorestart ? 1 : 0,
             'watch' => $watch ? 1 : 0, 'max_mem' => $maxMemoryRestart, 'node_env' => $nodeEnv,
@@ -304,7 +398,7 @@ final class NodeService
             }
         }
 
-        $label = $isPython ? "Python {$pythonVersion}" : 'Node.js';
+        $label = $runtime === 'python' ? "Python {$pythonVersion}" : self::RUNTIMES[$runtime];
         ActivityLog::record($userId, 'nodejs.create', "Aplikasi {$label} dibuat: {$appName} (port {$port})");
 
         return self::find($id);
@@ -336,13 +430,12 @@ final class NodeService
         if ($app === null) {
             throw new InvalidArgumentException('Aplikasi tidak ditemukan');
         }
-        $isPython = self::isPython($app);
-        if ($isPython) {
-            if (!in_array($pythonVersion, self::allowedPythonVersions(), true)) {
-                throw new InvalidArgumentException('Versi Python belum terpasang - tambahkan di Sistem > Python');
-            }
-            if (!Validator::pythonStartCommand($startCommand)) {
-                throw new InvalidArgumentException('Start command Python tidak valid (contoh: app.py atau -m uvicorn main:app --port $PORT)');
+        $runtime = self::runtimeOf($app);
+        $isPython = $runtime === 'python';
+        if ($runtime !== 'node') {
+            $missing = self::runtimeMissingError($runtime, $pythonVersion);
+            if ($missing !== '') {
+                throw new InvalidArgumentException($missing);
             }
             $nodeVersion = '';
             $execMode = 'fork';
@@ -353,8 +446,9 @@ final class NodeService
         if (!in_array($execMode, self::ALLOWED_EXEC_MODES, true)) {
             throw new InvalidArgumentException('exec_mode tidak valid');
         }
-        if (!$isPython && !Validator::relativeScriptPath($startCommand)) {
-            throw new InvalidArgumentException('Start command tidak valid');
+        $startError = self::startCommandError($runtime, $startCommand);
+        if ($startError !== '') {
+            throw new InvalidArgumentException($startError);
         }
         if ($buildCommand !== null && $buildCommand !== '' && !Validator::buildCommand($buildCommand)) {
             throw new InvalidArgumentException('Build command mengandung karakter tidak diizinkan');
@@ -383,7 +477,7 @@ final class NodeService
         $updated = self::find($id) ?? $app;
         $deploy = nodejs_pm2_deploy(
             $app['pm2_name'], self::buildEcosystem($updated), $nodeVersion, $buildCommand,
-            NodeWorkerService::disabledPm2Names($id), self::pythonArg($updated)
+            NodeWorkerService::disabledPm2Names($id), self::runtimeArg($updated)
         );
         if (!$deploy['ok']) {
             throw new RuntimeException('Gagal menerapkan konfigurasi: ' . $deploy['output']);
@@ -620,8 +714,8 @@ final class NodeService
             NodeWorkerService::adoptManualWorkers($app);
         }
         $result = nodejs_pm2_deploy(
-            $app['pm2_name'], self::buildEcosystem($app), (string) $app['node_version'], null,
-            array_merge($stalePm2Names, NodeWorkerService::disabledPm2Names($id)), self::pythonArg($app)
+            $app['pm2_name'], self::buildEcosystem($app), (string) $app['node_version'], self::deployBuildCommand($app, null),
+            array_merge($stalePm2Names, NodeWorkerService::disabledPm2Names($id)), self::runtimeArg($app)
         );
         if (!$result['ok']) {
             throw new RuntimeException('Gagal menerapkan environment variable: ' . $result['output']);
@@ -643,7 +737,7 @@ final class NodeService
             (int) $app['instances'], $app['exec_mode'], (bool) $app['autorestart'],
             (bool) $app['watch'], $app['max_memory_restart'], $app['node_env'], $env,
             NodeWorkerService::ecosystemEntries($app, $env, (string) $app['node_env']),
-            self::isPython($app)
+            self::runtimeOf($app)
         );
     }
 
@@ -818,7 +912,7 @@ final class NodeService
                 $deploy = nodejs_pm2_deploy(
                     $current['pm2_name'], self::buildEcosystem($current), (string) $current['node_version'],
                     $current['build_command'] ?: null, NodeWorkerService::disabledPm2Names($id),
-                    self::pythonArg($current)
+                    self::runtimeArg($current)
                 );
                 if (!$deploy['ok']) {
                     ActivityLog::record($userId, 'nodejs.git_pull', "Git pull untuk {$app['app_name']} ({$before} -> " . ($status['commit'] ?? '?') . '), restart gagal');

@@ -58,7 +58,7 @@ dari panel (**Sistem > Versi PHP, Node.js & Tools**) atau lewat perintah ini
 | `yp python list` | Versi uv + Python terpasang (per minor, patch terbaru) |
 | `yp python add <3.10\|3.11\|3.12\|3.13\|3.14\|3.15>` | Pasang Python lewat uv (sebagai `nodeapps`), untuk aplikasi Python |
 | `yp python update [<versi>\|all]` | Update uv ke rilis terbaru + Python ke patch terbaru (`uv python upgrade`); venv app tetap jalan |
-| `yp tool install\|update\|remove <composer\|wp-cli>` | Tool CLI di `/usr/local/bin` (otomatis tersedia di Terminal panel) |
+| `yp tool install\|update\|remove <composer\|wp-cli\|go\|bun>` | Tool CLI di `/usr/local/bin` (otomatis tersedia di Terminal panel). `go` / `bun` juga runtime aplikasi Go/Bun (versinya disimpan ke settings `go_version` / `bun_version`); `update` memasang rilis stabil terbaru |
 | `yp php sync` | Segarkan daftar versi terpasang + default ke tabel `settings` |
 
 `update.sh` **tidak** memasang versi PHP/Node.js yang belum ada dan tidak

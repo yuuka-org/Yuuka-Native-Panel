@@ -42,6 +42,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 $nodeVersions = NodeService::allowedNodeVersions();
 $isPython = NodeService::isPython($app);
+$appRuntime = NodeService::runtimeOf($app);
+$isNative = in_array($appRuntime, ['go', 'bun'], true);
+$toolVersion = NodeService::toolVersion($appRuntime);
 $pythonVersions = NodeService::allowedPythonVersions();
 $activeNodejsTab = 'general';
 $canControl = Rbac::can($user['role'], 'nodejs.control');
@@ -84,7 +87,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
     <h4 class="fw-bold mb-0">Pengaturan: <?= e($app['app_name']) ?></h4>
     <p class="text-muted mb-0">Port internal: <code><?= e((string) $app['port']) ?></code> - menyimpan perubahan di bawah langsung me-redeploy aplikasi via PM2.</p>
   </div>
-  <a href="<?= NodeService::isPython($app) ? '/python' : '/nodejs' ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+  <a href="<?= NodeService::listUrl($app) ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
 </div>
 <?php else: ?>
 <?php include __DIR__ . '/partials/flash.php'; ?>
@@ -114,6 +117,27 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
         <input type="hidden" name="exec_mode" value="fork">
         <input type="hidden" name="instances" value="1">
         <div class="col-md-9 d-flex align-items-end"><div class="form-text">Satu proses PM2 (fork). Untuk beberapa worker pakai opsi server-nya, mis. <code>gunicorn -w 4</code>.</div></div>
+        <?php elseif ($isNative): ?>
+        <div class="col-md-3">
+          <label class="form-label">Versi <?= e(NodeService::RUNTIMES[$appRuntime]) ?></label>
+          <input type="text" class="form-control" value="<?= e($toolVersion !== '' ? $toolVersion : 'belum terpasang') ?>" disabled>
+          <div class="form-text">Versi sistem - ganti/update di <a href="/system#runtimeCard">Sistem &gt; Tools</a>.</div>
+        </div>
+        <?php if ($appRuntime === 'bun'): ?>
+        <div class="col-md-3">
+          <label class="form-label">NODE_ENV</label>
+          <select name="node_env" class="form-select">
+            <?php foreach (['production', 'development', 'staging'] as $ne): ?>
+              <option value="<?= $ne ?>" <?= $app['node_env'] === $ne ? 'selected' : '' ?>><?= $ne ?></option>
+            <?php endforeach; ?>
+          </select>
+        </div>
+        <?php else: ?>
+        <input type="hidden" name="node_env" value="<?= e($app['node_env']) ?>">
+        <?php endif; ?>
+        <input type="hidden" name="exec_mode" value="fork">
+        <input type="hidden" name="instances" value="1">
+        <div class="col-md-<?= $appRuntime === 'bun' ? '6' : '9' ?> d-flex align-items-end"><div class="form-text">Satu proses PM2 (fork).</div></div>
         <?php else: ?>
         <div class="col-md-3">
           <label class="form-label">Versi Node.js</label>
@@ -144,14 +168,28 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
         </div>
         <?php endif; ?>
         <div class="col-md-6">
-          <label class="form-label"><?= $isPython ? 'Start Command (argumen untuk <code>python</code> di <code>.venv</code>)' : 'Start Command (relatif terhadap folder app)' ?></label>
-          <input type="text" name="start_command" class="form-control<?= $isPython ? ' font-monospace' : '' ?>" value="<?= e($app['start_command']) ?>" required>
-          <?php if ($isPython): ?><div class="form-text">Contoh: <code>app.py</code>, <code>-m uvicorn main:app --host 127.0.0.1 --port $PORT</code>, <code>-m gunicorn -w 2 -b 127.0.0.1:$PORT app:app</code>.</div><?php endif; ?>
+          <label class="form-label"><?= match ($appRuntime) {
+              'python' => 'Start Command (argumen untuk <code>python</code> di <code>.venv</code>)',
+              'go' => 'Start Command (binary hasil build + argumen)',
+              'bun' => 'Start Command (argumen untuk <code>bun</code>)',
+              default => 'Start Command (relatif terhadap folder app)',
+          } ?></label>
+          <input type="text" name="start_command" class="form-control<?= $appRuntime !== 'node' ? ' font-monospace' : '' ?>" value="<?= e($app['start_command']) ?>" required>
+          <?php if ($isPython): ?><div class="form-text">Contoh: <code>app.py</code>, <code>-m uvicorn main:app --host 127.0.0.1 --port $PORT</code>, <code>-m gunicorn -w 2 -b 127.0.0.1:$PORT app:app</code>.</div>
+          <?php elseif ($appRuntime === 'go'): ?><div class="form-text">Contoh: <code>bin/app</code>, <code>bin/app --port $PORT</code>. Tiap deploy: <code>go build -o &lt;binary&gt; .</code></div>
+          <?php elseif ($appRuntime === 'bun'): ?><div class="form-text">Contoh: <code>index.ts</code>, <code>src/index.ts</code>, <code>run start</code>.</div><?php endif; ?>
         </div>
         <div class="col-md-6">
           <label class="form-label">Build Command (opsional, dijalankan sebelum redeploy<?= $isPython ? ', di dalam .venv' : '' ?>)</label>
-          <input type="text" name="build_command" class="form-control" value="<?= e($app['build_command'] ?? '') ?>" placeholder="<?= $isPython ? 'python manage.py migrate' : 'npm run build' ?>">
-          <?php if ($isPython): ?><div class="form-text">Dependency (<code>uv.lock</code> / <code>requirements.txt</code> / <code>pyproject.toml</code>) dipasang otomatis tiap deploy.</div><?php endif; ?>
+          <input type="text" name="build_command" class="form-control<?= $appRuntime !== 'node' ? ' font-monospace' : '' ?>" value="<?= e($app['build_command'] ?? '') ?>" placeholder="<?= e(match ($appRuntime) {
+              'python' => 'python manage.py migrate',
+              'go' => 'go build -o bin/app ./cmd/server',
+              'bun' => 'bun run build',
+              default => 'npm run build',
+          }) ?>">
+          <?php if ($isPython): ?><div class="form-text">Dependency (<code>uv.lock</code> / <code>requirements.txt</code> / <code>pyproject.toml</code>) dipasang otomatis tiap deploy.</div>
+          <?php elseif ($appRuntime === 'go'): ?><div class="form-text">Dijalankan sebelum <code>go build</code> default (mis. <code>go mod tidy</code>); berisi <code>go build ...</code> sendiri = build default dilewati.</div>
+          <?php elseif ($appRuntime === 'bun'): ?><div class="form-text">Dependency <code>package.json</code> dipasang otomatis tiap deploy (<code>bun install</code>).</div><?php endif; ?>
         </div>
         <div class="col-md-3">
           <label class="form-label">Max Memory Restart</label>
@@ -232,7 +270,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
           </div>
           <div class="col-md-4">
             <label class="form-label small mb-1">Script (relatif ke folder app)</label>
-            <input type="text" name="script" class="form-control form-control-sm" placeholder="<?= $isPython ? 'worker.py (atau -m, argumen: celery -A proj worker)' : 'src/worker.js' ?>" required>
+            <input type="text" name="script" class="form-control form-control-sm" placeholder="<?= e(match (NodeService::runtimeOf($app)) { 'python' => 'worker.py (atau -m, argumen: celery -A proj worker)', 'go' => 'bin/worker (binary dari build command)', 'bun' => 'worker.ts (atau run, argumen: worker)', default => 'src/worker.js' }) ?>" required>
           </div>
           <div class="col-md-2">
             <label class="form-label small mb-1">Exec mode</label>

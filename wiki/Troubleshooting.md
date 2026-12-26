@@ -433,6 +433,16 @@ Dependency hanya dipasang dari `uv.lock`, `requirements.txt`, atau
 Git Pull kalau file itu datang dari repo). Kalau pesan deploy menyebut
 `Python 3.x belum terpasang`, tambahkan versinya di **Sistem > Python**.
 
+## Aplikasi Go: `go build gagal ... missing go.sum entry`
+
+**Penyebab:** `go.mod` mendeklarasikan dependency tapi `go.sum` belum ada
+di project (tidak ikut di-commit / di-upload).
+
+**Perbaikan:** commit `go.sum` (jalankan `go mod tidy` di lokal), atau isi
+Build Command aplikasi dengan `go mod tidy`, lalu **Simpan & Redeploy**.
+Pesan `no Go files in ...` berarti package `main` tidak di root folder:
+isi Build Command `go build -o bin/app ./cmd/<nama>`.
+
 ## SSH tersambung lalu `connection reset by peer` setelah update panel
 
 **Gejala**: koneksi TCP ke port SSH berhasil, klien menampilkan "Starting

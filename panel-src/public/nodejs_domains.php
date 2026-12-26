@@ -55,7 +55,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
     <h4 class="fw-bold mb-0">Domain: <?= e($app['app_name']) ?></h4>
     <p class="text-muted mb-0">Semua domain di bawah proxy ke port internal yang sama: <code><?= (int) $app['port'] ?></code>.</p>
   </div>
-  <a href="<?= NodeService::isPython($app) ? '/python' : '/nodejs' ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+  <a href="<?= NodeService::listUrl($app) ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
 </div>
 <?php else: ?>
 <?php include __DIR__ . '/partials/flash.php'; ?>

@@ -35,6 +35,9 @@ WWW_BASE="/var/www"
 NODEAPPS_BASE="/home/nodeapps/apps"
 NODEAPPS_HOME="/home/nodeapps"
 UV_BIN="/usr/local/bin/uv"
+# Go / Bun (Sistem > Tools, modules/tools.sh): one root-owned system version each.
+GO_BIN="/usr/local/go/bin/go"
+BUN_BIN="/usr/local/bin/bun"
 # uv-managed Python builds (modules/python.sh), installed by nodeapps itself.
 PY_INSTALL_DIR="${NODEAPPS_HOME}/.local/share/uv/python"
 # Live log for app "foo" is always ${PM2_LOG_DIR}/foo.log (see
@@ -133,6 +136,8 @@ RE_NODE_VERSION='^[0-9]{1,3}$'
 # used to chain or inject additional commands.
 RE_BUILD_COMMAND='^[a-zA-Z0-9_./ -]{1,255}$'
 RE_PY_VERSION='^3\.1[0-9]$'
+# pm2-deploy 5th arg: Python version (3.x), or the system-wide "go" / "bun".
+RE_DEPLOY_RUNTIME='^(3\.1[0-9]|go|bun)$'
 # Same whitelist op_service_status already enforces via its own case
 # statement - factored into a regex here for op_service_restart, which is
 # a mutating action and deserves the exact same explicit require_match
@@ -818,13 +823,151 @@ PY_TEMPLATE_EOF
     esac
 }
 
+# --- Go / Bun apps --------------------------------------------------------------
+# Same PM2 machinery as Node.js; the toolchain is the single root-owned system
+# version from Sistem > Tools (modules/tools.sh), used as nodeapps.
+go_env() {
+    printf "export PATH='%s':\$PATH GOPATH='%s/go' GOCACHE='%s/.cache/go-build' GOFLAGS=-buildvcs=false; " \
+        "${GO_BIN%/go}" "$NODEAPPS_HOME" "$NODEAPPS_HOME"
+}
+
+# Relative path of the main process' program/script from the ecosystem file
+# the panel just wrote (Go: the binary - apps[0].script; Bun: the first
+# word of apps[0].args).
+ecosystem_main_field() {
+    local app_dir="$1" field="$2"
+    as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(String(c.apps[0][process.argv[2]]||String()))' '${app_dir}/ecosystem.config.cjs' '${field}'" 2>/dev/null
+}
+
+# go_prepare_app <app> <dir>: checks the binary path, placeholder for an
+# empty app. Sets GO_APP_BIN (binary, relative) for go_build_app.
+GO_APP_BIN=""
+go_prepare_app() {
+    local app="$1" app_dir="$2" bin_rel bin_path
+    [[ -x "$GO_BIN" ]] || fail "Go belum terpasang - pasang di Sistem > Tools"
+    bin_rel=$(ecosystem_main_field "$app_dir" script) || bin_rel=""
+    bin_rel="${bin_rel#"${app_dir}"/}"
+    [[ "$bin_rel" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*$ && "$bin_rel" != *..* ]] \
+        || fail "Path binary Go tidak valid: ${bin_rel}"
+    bin_path=$(require_path_within "${app_dir}/${bin_rel}" "$app_dir")
+    [[ -L "$bin_path" || -d "$bin_path" ]] && fail "Path binary Go (${bin_rel}) adalah folder/symlink, ditolak"
+    # `go build -o` would overwrite it: never a source/module file.
+    [[ "$bin_rel" == *.go || "${bin_rel##*/}" == go.mod || "${bin_rel##*/}" == go.sum ]] \
+        && fail "Start command Go harus path binary hasil build (mis. bin/app), bukan ${bin_rel}"
+
+    # The placeholder main.go goes away by itself once real code is there
+    # (own go.mod, or other .go files), so it never breaks `go build`.
+    if run_as_user nodeapps grep -qs 'yuuka-default-index' -- "${app_dir}/main.go"; then
+        local -a gofiles=("${app_dir}"/*.go)
+        if ! run_as_user nodeapps grep -qs 'yuuka-default-index' -- "${app_dir}/go.mod" || (( ${#gofiles[@]} > 1 )); then
+            run_as_user nodeapps rm -f -- "${app_dir}/main.go"
+        fi
+    fi
+    if [[ ! -e "${app_dir}/go.mod" ]] && ! compgen -G "${app_dir}/*.go" >/dev/null; then
+        local page_b64
+        page_b64=$(default_index_html "Runtime" "Go" \
+            "Replace the placeholder main.go with your application code, then redeploy the app from the panel." | base64 -w0)
+        printf '// yuuka-default-index: placeholder dari Yuuka Panel\nmodule app\n\ngo 1.22\n' | write_new_file_as nodeapps "${app_dir}/go.mod" 640 || true
+        {
+            printf '%s\n' "// yuuka-default-index: placeholder dari Yuuka Panel - ganti dengan kode aplikasi Anda lalu redeploy."
+            cat <<'GO_TEMPLATE_EOF'
+package main
+
+import (
+	"encoding/base64"
+	"log"
+	"net/http"
+	"os"
+)
+
+GO_TEMPLATE_EOF
+            printf 'const pageB64 = "%s"\n' "$page_b64"
+            cat <<'GO_TEMPLATE_EOF'
+
+func main() {
+	page, _ := base64.StdEncoding.DecodeString(pageB64)
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write(page)
+	})
+	log.Printf("[template] listening on port %s", port)
+	log.Fatal(http.ListenAndServe("127.0.0.1:"+port, nil))
+}
+GO_TEMPLATE_EOF
+        } | write_new_file_as nodeapps "${app_dir}/main.go" 640 || true
+    fi
+
+    GO_APP_BIN="$bin_rel"
+}
+
+# go_build_app <dir> <build_command>: after the build command (go mod tidy,
+# go generate ./..., ...) the default `go build -o <binary> .` - unless the
+# build command is itself a `go build` (e.g. go build -o bin/app ./cmd/server).
+go_build_app() {
+    local app_dir="$1" build_command="$2" out
+    [[ "$build_command" =~ (^|[[:space:]])go[[:space:]]+build([[:space:]]|$) ]] && return 0
+    [[ -f "${app_dir}/go.mod" ]] \
+        || fail "go.mod tidak ditemukan - isi Build Command (mis. go build -o ${GO_APP_BIN} ./cmd/server)"
+    out=$(as_nodeapps "$(go_env)cd '${app_dir}' && mkdir -p -- \"\$(dirname -- '${GO_APP_BIN}')\" && go build -o '${GO_APP_BIN}' ." 2>&1) || {
+        local hint=""
+        [[ "$out" == *"missing go.sum entry"* ]] && hint=" (sertakan go.sum di project, atau isi Build Command: go mod tidy)"
+        fail "go build gagal${hint}: $(tail -n 10 <<< "$out")"
+    }
+}
+
+# bun_prepare_app <app> <dir>: placeholder for an empty app, then
+# `bun install` when the app has a package.json.
+bun_prepare_app() {
+    local app="$1" app_dir="$2" out args first
+    [[ -x "$BUN_BIN" ]] || fail "Bun belum terpasang - pasang di Sistem > Tools"
+    args=$(ecosystem_main_field "$app_dir" args) || args=""
+    first="${args%% *}"
+    if [[ "$first" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]*\.(ts|tsx|js|jsx|mjs|cjs)$ && "$first" != *..* ]]; then
+        local target page_b64
+        target=$(require_path_within "${app_dir}/${first}" "$app_dir")
+        if [[ ! -e "$target" && ! -L "$target" ]]; then
+            page_b64=$(default_index_html "Runtime" "Bun" \
+                "Replace the placeholder entry script with your application code, then redeploy the app from the panel." | base64 -w0)
+            {
+                printf '%s\n' "// yuuka-default-index: placeholder dari Yuuka Panel - ganti dengan kode aplikasi Anda lalu redeploy."
+                printf "const page = Buffer.from('%s', 'base64');\n" "$page_b64"
+                cat <<'BUN_TEMPLATE_EOF'
+const port = Number(process.env.PORT || 3000);
+Bun.serve({
+  hostname: '127.0.0.1',
+  port,
+  fetch: () => new Response(page, {
+    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+  }),
+});
+console.log(`[template] listening on port ${port}`);
+BUN_TEMPLATE_EOF
+            } | write_new_file_as nodeapps "$target" 640 || true
+        fi
+    fi
+    if [[ -f "${app_dir}/package.json" ]]; then
+        out=$(as_nodeapps "cd '${app_dir}' && '${BUN_BIN}' install --no-progress" 2>&1) \
+            || fail "bun install gagal: $(tail -n 10 <<< "$out")"
+    fi
+}
+
 op_pm2_deploy() {
     # $4 (optional): comma-separated PM2 names to remove as well - workers
     # the panel just deleted/disabled, which are therefore no longer in the
     # new ecosystem file and would otherwise keep running orphaned.
-    local app="$1" node_version="${2:-}" build_command="${3:-}" extra_delete="${4:-}" py_version="${5:-}"
+    # $5 (optional): runtime - a Python version (3.x), "go" or "bun";
+    # empty = Node.js.
+    local app="$1" node_version="${2:-}" build_command="${3:-}" extra_delete="${4:-}" runtime="${5:-}"
     require_match "$app" "$RE_APPNAME" "appname"
-    [[ -z "$py_version" ]] || require_match "$py_version" "$RE_PY_VERSION" "versi Python"
+    [[ -z "$runtime" ]] || require_match "$runtime" "$RE_DEPLOY_RUNTIME" "runtime"
+    [[ -z "$build_command" ]] || require_match "$build_command" "$RE_BUILD_COMMAND" "build command"
+    local py_version=""
+    [[ "$runtime" =~ $RE_PY_VERSION ]] && py_version="$runtime"
     local app_dir="${NODEAPPS_BASE}/${app}"
     require_path_within "$app_dir" "$NODEAPPS_BASE" >/dev/null
 
@@ -876,9 +1019,14 @@ op_pm2_deploy() {
     # trap that .cjs above just fixed for the ecosystem file.
     local script_rel script_path
     script_rel=""
-    # Python apps: venv + dependencies + their own placeholder instead.
-    [[ -n "$py_version" ]] && python_prepare_app "$app" "$app_dir" "$py_version"
-    [[ -z "$py_version" ]] && { script_rel=$(as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(String(c.apps[0].script))' '${app_dir}/ecosystem.config.cjs'" 2>/dev/null) || script_rel=""; }
+    # Python / Go / Bun apps: their own placeholder + dependencies / build.
+    case "$runtime" in
+        go)  go_prepare_app "$app" "$app_dir" ;;
+        bun) bun_prepare_app "$app" "$app_dir" ;;
+        '')  ;;
+        *)   python_prepare_app "$app" "$app_dir" "$py_version" ;;
+    esac
+    [[ -z "$runtime" ]] && { script_rel=$(as_nodeapps "node -e 'const c=require(process.argv[1]); process.stdout.write(String(c.apps[0].script))' '${app_dir}/ecosystem.config.cjs'" 2>/dev/null) || script_rel=""; }
     if [[ -n "$script_rel" ]]; then
         script_path=$(require_path_within "${app_dir}/${script_rel}" "$app_dir")
         if [[ ! -e "$script_path" && ! -L "$script_path" ]]; then
@@ -933,11 +1081,15 @@ TEMPLATE_EOF
     # manage.py collectstatic, ...).
     local py_env=""
     [[ -n "$py_version" ]] && py_env="export VIRTUAL_ENV='${app_dir}/.venv' PATH='${app_dir}/.venv/bin':\$PATH; "
+    # Go: the toolchain + nodeapps' module/build caches. Bun: the app's
+    # node_modules/.bin first (bunx-installed CLIs).
+    [[ "$runtime" == "go" ]] && py_env="$(go_env)"
+    [[ "$runtime" == "bun" ]] && py_env="export PATH='${app_dir}/node_modules/.bin':\$PATH; "
     if [[ -n "$build_command" ]]; then
-        require_match "$build_command" "$RE_BUILD_COMMAND" "build command"
         as_nodeapps "${nvm_use}${py_env}cd '${app_dir}' && ${build_command}" \
             || fail "Build command gagal: ${build_command}"
     fi
+    [[ "$runtime" == "go" ]] && go_build_app "$app_dir" "$build_command"
 
     # 'pm2' itself is only installed as a global npm package under whichever
     # Node version was active at setup time (modules/nodejs.sh's `npm
@@ -1915,6 +2067,11 @@ op_runtime_status() {
     [[ -x /usr/local/bin/wp ]] && wv=$(/usr/local/bin/wp --version --allow-root 2>/dev/null | sed -nE 's/^WP-CLI ([0-9][^ ]*).*/\1/p' | head -1)
     echo "tool:composer:${cv}"
     echo "tool:wp-cli:${wv}"
+    local gv="" bv=""
+    [[ -x "$GO_BIN" ]] && gv=$("$GO_BIN" env GOVERSION 2>/dev/null | sed -nE 's/^go([0-9][^ ]*).*/\1/p' | head -1)
+    [[ -x "$BUN_BIN" ]] && bv=$("$BUN_BIN" --version 2>/dev/null | head -1)
+    echo "tool:go:${gv}"
+    echo "tool:bun:${bv}"
 
     # Python (uv-managed, per nodeapps): cpython-3.12.16-linux-x86_64-gnu.
     local pdir n pminor pfull plist=""
@@ -2009,7 +2166,7 @@ op_php_ini_set() {
 
 RE_RUNTIME_PHP_ARG='^(7\.4|8\.0|8\.1|8\.2|8\.3|8\.4|all)$'
 RE_RUNTIME_NODE_ARG='^(18|20|22|24|all)$'
-RE_RUNTIME_TOOL_ARG='^(composer|wp-cli)$'
+RE_RUNTIME_TOOL_ARG='^(composer|wp-cli|go|bun)$'
 RE_RUNTIME_PY_ARG='^(3\.10|3\.11|3\.12|3\.13|3\.14|3\.15|all)$'
 
 op_runtime_task_status() {

@@ -65,7 +65,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
     <h4 class="fw-bold mb-0">Traffic Analysis: <?= e(($app['domain'] ?: $app['app_name'])) ?></h4>
     <p class="text-muted mb-0">Jumlah request per hari, dibaca dari access log Nginx (termasuk yang sudah dirotasi).</p>
   </div>
-  <a href="<?= NodeService::isPython($app) ? '/python' : '/nodejs' ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+  <a href="<?= NodeService::listUrl($app) ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
 </div>
 <?php else: ?>
 <?php include __DIR__ . '/partials/flash.php'; ?>

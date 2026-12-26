@@ -26,7 +26,7 @@ berbasis PHP native + Bootstrap 5 — tanpa Docker, tanpa Apache.
 | | |
 |---|---|
 | **Web server** | Nginx saja (satu-satunya reverse proxy, tidak ada Apache) |
-| **Process manager Node.js & Python** | PM2 saja, dikelola user sistem `nodeapps` (Python: uv + virtualenv per aplikasi) |
+| **Process manager Node.js, Python, Go & Bun** | PM2 saja, dikelola user sistem `nodeapps` (Python: uv + virtualenv per aplikasi; Go: `go build` tiap deploy; Bun: `bun install` tiap deploy) |
 | **Bahasa panel** | PHP native (tanpa framework/ORM), Bootstrap 5 |
 | **Database panel** | MariaDB, database `server_panel` |
 | **Privilege bridge** | `/opt/server-panel/scripts/panel-exec.sh` (root-owned, whitelist command) |

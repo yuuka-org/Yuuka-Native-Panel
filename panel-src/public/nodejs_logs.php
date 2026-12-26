@@ -60,7 +60,7 @@ include __DIR__ . ($embed ? '/partials/embed_header.php' : '/partials/header.php
     <p class="text-muted mb-0">Output gabungan stdout+stderr, langsung dari file log PM2 (tanpa prefix <code>N|nama |</code>) - berjalan (live) selama halaman ini terbuka.</p>
   </div>
   <div class="d-flex gap-2">
-    <a href="<?= NodeService::isPython($app) ? '/python' : '/nodejs' ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
+    <a href="<?= NodeService::listUrl($app) ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
     <?php if (Rbac::can($user['role'], 'nodejs.control')): ?>
     <form method="post" data-confirm="Kosongkan seluruh log aplikasi ini?">
       <?= Csrf::field() ?>

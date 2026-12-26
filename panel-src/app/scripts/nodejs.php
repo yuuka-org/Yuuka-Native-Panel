@@ -97,7 +97,7 @@ function nodejs_build_ecosystem_config(
     string $nodeEnv,
     array $env,
     array $extraApps = [],
-    bool $python = false
+    string $runtime = 'node'
 ): string {
     $envPayload = $env;
     $envPayload['NODE_ENV'] = $nodeEnv;
@@ -108,8 +108,13 @@ function nodejs_build_ecosystem_config(
     foreach ($extraApps as $extra) {
         $apps[] = $extra;
     }
-    if ($python) {
-        $apps = array_map(static fn (array $a): array => nodejs_python_entry($a, $cwd, (string) ($env['PORT'] ?? '')), $apps);
+    if ($runtime !== 'node') {
+        $port = (string) ($env['PORT'] ?? '');
+        $apps = array_map(static fn (array $a): array => match ($runtime) {
+            'python' => nodejs_python_entry($a, $cwd, $port),
+            'go' => nodejs_go_entry($a, $cwd, $port),
+            'bun' => nodejs_bun_entry($a, $cwd, $port),
+        }, $apps);
     }
 
     // JSON_FORCE_OBJECT is NOT used (apps must stay an array) - an empty
@@ -132,21 +137,22 @@ function nodejs_build_ecosystem_config(
  *                              alongside the redeploy - they're no longer in
  *                              the new ecosystem file.
  */
-function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $nodeVersion = '', ?string $buildCommand = null, array $extraDelete = [], string $pythonVersion = ''): array
+function nodejs_pm2_deploy(string $pm2Name, string $ecosystemContent, string $nodeVersion = '', ?string $buildCommand = null, array $extraDelete = [], string $runtimeArg = ''): array
 {
     // Build commands (npm install/npm run build, etc.) can legitimately
     // take a while - a longer timeout here than other PM2 ops, matching
     // op_pm2_deploy's own build step running synchronously before `pm2
     // start`.
     $extraDelete = array_values(array_filter($extraDelete, static fn ($n): bool => is_string($n) && Validator::appName($n)));
-    // Python apps: $nodeVersion is '' (no nvm use) and the 5th argument
-    // makes op_pm2_deploy prepare .venv + dependencies first (uv is quick,
-    // but a first install of heavy packages can take a while - 300s).
+    // Python / Go / Bun apps: $nodeVersion is '' (no nvm use) and the 5th
+    // argument (Python version, "go" or "bun") makes op_pm2_deploy prepare
+    // the app first - .venv + dependencies, `go build`, `bun install`. A
+    // first install / module download can take a while - 300s.
     $args = [$pm2Name, $nodeVersion, (string) $buildCommand, implode(',', $extraDelete)];
-    if ($pythonVersion !== '') {
-        $args[] = $pythonVersion;
+    if ($runtimeArg !== '') {
+        $args[] = $runtimeArg;
     }
-    return Executor::run('pm2-deploy', $args, $ecosystemContent, $pythonVersion !== '' ? 300 : 180);
+    return Executor::run('pm2-deploy', $args, $ecosystemContent, $runtimeArg !== '' ? 300 : 180);
 }
 
 /**
@@ -178,6 +184,65 @@ function nodejs_python_entry(array $entry, string $cwd, string $port): array
     $env['PATH'] = rtrim($cwd, '/') . '/.venv/bin:/usr/local/bin:/usr/bin:/bin';
     $entry['env'] = $env;
     return $entry;
+}
+
+/**
+ * Splits an entry's script + args (the start command as the panel stores
+ * it, e.g. "bin/app --port $PORT") into words, $PORT substituted.
+ * @return string[]
+ */
+function nodejs_command_words(array $entry, string $port): array
+{
+    $line = trim((string) ($entry['script'] ?? '') . ' ' . (string) ($entry['args'] ?? ''));
+    $line = str_replace(['${PORT}', '$PORT'], $port, $line);
+    return $line === '' ? [] : preg_split('/ +/', $line);
+}
+
+/** Shared by Go/Bun entries: one fork process, no interpreter, plain PATH. */
+function nodejs_native_entry(array $entry, string $script, array $args, string $path, bool $keepNodeEnv): array
+{
+    $entry['script'] = $script;
+    $entry['args'] = implode(' ', $args);
+    $entry['interpreter'] = 'none';
+    $entry['exec_mode'] = 'fork';
+    $entry['instances'] = 1;
+    $env = is_array($entry['env'] ?? null) ? $entry['env'] : [];
+    if (!$keepNodeEnv) {
+        unset($env['NODE_ENV']);
+    }
+    $env['PATH'] = $path;
+    $entry['env'] = $env;
+    return $entry;
+}
+
+/**
+ * Go app/worker: the start command is "<binary> [args]" with the binary
+ * relative to the app folder (built by `go build` on deploy).
+ */
+function nodejs_go_entry(array $entry, string $cwd, string $port): array
+{
+    $cwd = rtrim($cwd, '/');
+    $script = (string) ($entry['script'] ?? '');
+    if (str_starts_with($script, $cwd . '/')) {
+        $entry['script'] = substr($script, strlen($cwd) + 1);
+    }
+    $words = nodejs_command_words($entry, $port);
+    $bin = (string) array_shift($words);
+    if (str_starts_with($bin, './')) {
+        $bin = substr($bin, 2);
+    }
+    return nodejs_native_entry($entry, $cwd . '/' . $bin, $words, '/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin', false);
+}
+
+/** Bun app/worker: the start command is the arguments for `bun` (index.ts, run start). */
+function nodejs_bun_entry(array $entry, string $cwd, string $port): array
+{
+    $bun = '/usr/local/bin/bun';
+    if ((string) ($entry['script'] ?? '') === $bun) {
+        $entry['script'] = '';
+    }
+    $words = nodejs_command_words($entry, $port);
+    return nodejs_native_entry($entry, $bun, $words, rtrim($cwd, '/') . '/node_modules/.bin:/usr/local/bin:/usr/bin:/bin', true);
 }
 
 /** @return array<int,array<string,mixed>> apps[] entries of the app's current ecosystem file */
