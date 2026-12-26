@@ -38,6 +38,26 @@ yp <aksi> <target> [args...]
 | `yp php-security` | Mitigasi php2shell (CVE-2026-109618/109619): upgrade paket PHP terpasang, pasang `conf.d/99-yuuka-php2shell.ini` di semua versi, restart pool yang berubah, pasang penyaring Nginx di vhost panel, lalu pindai indikator eksploitasi. Lihat [Keamanan § php2shell](Keamanan.md#mitigasi-php2shell-cve-2026-109618--cve-2026-109619) |
 | `yp php-security status` | Hanya membaca: status patch per versi PHP, status penyaring panel, indikator eksploitasi. Exit code = jumlah versi PHP yang belum aman |
 
+## `yp security` — Firewall (UFW) & Fail2ban
+
+Sama dengan halaman Sistem > Firewall & Fail2ban (memanggil `panel-exec.sh`
+yang sama, jadi validasi & perlindungan port SSH/panel ikut berlaku).
+
+| Perintah | Fungsi |
+|---|---|
+| `yp security` / `yp security status` | Status UFW + daftar aturan bernomor, port terlindungi, status tiap jail Fail2ban + IP yang diblokir, whitelist |
+| `yp security install fail2ban` | Pasang paket `fail2ban` + `python3-systemd`, tulis konfigurasi jail Yuuka, jalankan |
+| `yp security remove fail2ban` | Hapus paket + konfigurasi Yuuka, kosongkan daftar blokir Nginx |
+| `yp security unban <ip> [jail]` | Buka blokir (default: semua jail). **Dipakai kalau IP sendiri terblokir** |
+| `yp security ban <ip> [jail]` | Blokir manual (default jail `sshd`) |
+| `yp security whitelist add\|del <ip/cidr>` | IP yang tidak pernah diblokir Fail2ban |
+| `yp security firewall enable\|disable` | Aktifkan (port SSH & panel dibuka dulu) / matikan UFW |
+| `yp security firewall allow\|deny <port[/tcp\|udp]\|any> [ip/cidr]` | Tambah aturan, mis. `yp security firewall allow 5432/tcp 10.0.0.0/8` |
+| `yp security firewall delete <nomor>` | Hapus aturan sesuai nomor di `yp security status` |
+
+`update.sh` menyegarkan file konfigurasi Fail2ban Yuuka bila Fail2ban sudah
+dipakai (tidak memasangnya di server yang tidak memakainya).
+
 ## `yp php` / `yp node` / `yp python` / `yp tool` — Versi Runtime & Tool
 
 Instalasi baru hanya memasang **satu** versi PHP dan **satu** versi Node.js

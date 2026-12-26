@@ -18,6 +18,7 @@ final class Rbac
         'terminal.access'               => [self::ROLE_ADMIN],
         'users.manage'                 => [self::ROLE_ADMIN],
         'settings.manage'               => [self::ROLE_ADMIN],
+        'security.manage'               => [self::ROLE_ADMIN],
         'cloudflare.manage'            => [self::ROLE_ADMIN],
         // Admin-only, no exceptions: an installed+enabled plugin's own
         // scripts run with full ROOT privilege (see PluginService's

@@ -1287,6 +1287,58 @@ tema. Mode gelap/terang tetap per browser (`localStorage`), terpisah
 dari pilihan ini. Aturan untuk tampilan baru masuk ke `graphite.css`;
 `app.css` sengaja dibiarkan sebagai tema klasik.
 
+## Firewall & Fail2ban (`/security`, admin)
+
+Satu halaman untuk dua lapis pertahanan jaringan. Hanya role `admin`
+(permission `security.manage`).
+
+**Firewall (UFW)**
+
+- Status, kebijakan default, aktifkan/matikan.
+- Daftar aturan (`ufw show added`) + hapus per aturan. Aturan yang membuka
+  port SSH (dibaca dari `sshd -T`, jadi port custom ikut terdeteksi) dan port
+  vhost panel ditandai gembok dan **tidak bisa dihapus/ditutup dari panel**,
+  supaya admin tidak mengunci diri di luar server. Mengaktifkan firewall
+  selalu membuka port-port itu lebih dulu.
+- Tambah aturan: Izinkan/Tolak, port (`8080`) atau rentang (`3000:3100`,
+  wajib pilih TCP/UDP), opsional dari IP/CIDR tertentu (mis. buka 5432 hanya
+  untuk `10.0.0.0/8`, atau tolak satu IP di semua port). Aturan "tolak dari
+  IP" disisipkan paling atas (`prepend`) supaya mengalahkan aturan izinkan.
+- Aturan yang mencakup IP admin yang sedang login ditolak.
+
+**Fail2ban**
+
+Dipasang otomatis oleh `install.sh` (bisa ditolak), atau dari halaman ini /
+`sudo yp security install fail2ban`. Empat jail, semuanya memakai
+`maxretry`/`findtime`/`bantime` yang sama kecuali disebut lain:
+
+| Jail | Sumber log | Yang dihitung |
+|---|---|---|
+| `sshd` (SSH) | journal (`backend = systemd`) | Login SSH gagal di port SSH yang terdeteksi |
+| `yuuka-panel` (Login Panel) | `/opt/server-panel/storage/logs/auth-fail.log` | Password atau kode 2FA panel salah, termasuk percobaan selama akun sedang dikunci rate limit |
+| `yuuka-wordpress` (WordPress) | `/var/log/nginx/*-access.log` | `POST` ke `wp-login.php` / `xmlrpc.php` yang dijawab `200` (login gagal menampilkan form lagi; berhasil = `302`), batas sendiri (default 10) |
+| `recidive` (Residivis) | `/var/log/fail2ban.log` | IP yang diblokir 5x dalam sehari → semua port diblokir 7 hari |
+
+- Jail panel & WordPress juga menulis `deny <ip>;` ke
+  `/etc/nginx/yuuka-banned/<jail>.conf` (di-include di `http{}`). Ini penting
+  di mode Cloudflare / Cloudflare Tunnel: koneksinya datang dari IP
+  Cloudflare/127.0.0.1, jadi blokir iptables/nftables tidak mengenai
+  penyerang, sedangkan Nginx sudah memakai IP asli (`CF-Connecting-IP`,
+  `real_ip`). Vhost/location yang punya `allow`/`deny` sendiri (mis.
+  Limit Access) memakai aturannya sendiri - begitulah pewarisan Nginx.
+- Tabel jail: jumlah gagal, sedang diblokir, total; daftar IP diblokir dengan
+  tombol **Buka**. Blokir/buka manual per IP.
+- Pengaturan: maks. gagal, rentang deteksi (menit), lama blokir (menit),
+  maks. gagal WordPress, aktif/nonaktif per jail. Disimpan di
+  `/etc/fail2ban/yuuka-panel.env`, lalu `jail.d/yuuka.local` ditulis ulang,
+  diuji `fail2ban-client -t` (gagal = dikembalikan ke versi sebelumnya) dan
+  Fail2ban di-reload.
+- Whitelist IP/CIDR (maks 50) - tidak pernah diblokir. Tombol **Whitelist IP
+  saya** untuk IP yang sedang dipakai. IP admin yang sedang login tidak bisa
+  diblokir manual.
+- Terkunci? Lewat SSH: `sudo yp security unban <ip>`. Lihat
+  [Pemulihan Akun Admin](Pemulihan-Akun-Admin.md#terblokir-firewall--fail2ban).
+
 ## Sistem > Versi PHP, Node.js, Python & Tools
 
 Di bawah "Status & Restart Layanan": tambah versi PHP (7.4-8.4), Node.js

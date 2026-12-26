@@ -10,6 +10,7 @@
 | Lupa username | `yp reset-username` |
 | HP authenticator hilang **dan** kode cadangan 2FA habis/hilang | `yp reset-2fa` |
 | Lupa path Security Entrance | `yp security-entrance` |
+| IP sendiri diblokir Fail2ban (panel/SSH tidak bisa dibuka) | `yp security unban <ip>` (lihat di bawah) |
 
 Ketiga perintah reset menampilkan daftar user lalu meminta username. Akun
 admin pertama hanya dibuat sekali saat instalasi
@@ -101,6 +102,32 @@ SQL
 
 Setelah itu login dengan password saja (kalau 2FA diwajibkan, panel langsung
 meminta setup ulang).
+
+## Terblokir Firewall / Fail2ban
+
+Gejala: panel atau website tiba-tiba tidak bisa dibuka dari IP Anda (timeout
+atau 403 Nginx) setelah beberapa kali salah password, sementara dari jaringan
+lain normal. Masuk lewat SSH (dari jaringan lain, atau konsol VPS bila SSH
+ikut terblokir) lalu:
+
+```bash
+sudo yp security status
+```
+
+```bash
+sudo yp security unban 203.0.113.10
+```
+
+Supaya tidak terulang, masukkan IP kantor/VPN ke whitelist:
+
+```bash
+sudo yp security whitelist add 203.0.113.0/24
+```
+
+Firewall terlanjur menutup akses (mis. port panel custom yang belum dibuka):
+`sudo yp security firewall allow <port>/tcp`, atau sementara
+`sudo yp security firewall disable`. Panel sendiri tidak bisa menutup port
+SSH maupun port panel.
 
 ## Kalau Tidak Ada Akun Admin Sama Sekali
 

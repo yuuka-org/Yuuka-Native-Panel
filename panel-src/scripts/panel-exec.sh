@@ -339,6 +339,16 @@ op_nginx_write_ratelimit_zones() {
     echo "OK: rate limit zones diterapkan"
 }
 
+# Fail2ban hanya meng-expand glob logpath saat jail dimuat: setelah vhost baru
+# aktif (access log-nya baru dibuat Nginx), jail WordPress dimuat ulang supaya
+# website itu ikut diawasi. Di background - tidak memperlambat respons panel.
+f2b_rescan_logs() {
+    command -v fail2ban-client >/dev/null 2>&1 || return 0
+    [[ -f "$F2B_JAIL_FILE" ]] || return 0
+    ( sleep 2; fail2ban-client reload yuuka-wordpress >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+    disown 2>/dev/null || true
+}
+
 op_nginx_enable() {
     local site="$1"
     require_match "$site" "$RE_SITENAME" "sitename"
@@ -351,6 +361,7 @@ op_nginx_enable() {
         fail "nginx -t gagal setelah enable, dibatalkan"
     fi
     systemctl reload nginx
+    f2b_rescan_logs
     echo "OK: ${site} enabled"
 }
 
@@ -1311,6 +1322,510 @@ op_pm2_deploy_status() {
 op_pm2_deploy_list() {
     systemctl list-units --type=service --state=active,activating --no-legend --plain 'yuuka-deploy-*' 2>/dev/null \
         | awk '{print $1}' | sed -n 's/^yuuka-deploy-\([a-zA-Z0-9_-]*\)\.service$/\1/p'
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Firewall (UFW) & Fail2ban
+# ---------------------------------------------------------------------------
+# PHP-FPM panel berjalan dengan ProtectSystem=full: /etc read-only kecuali
+# /etc/nginx, /etc/cron.d, /etc/letsencrypt. Aturan UFW (/etc/ufw) dan
+# konfigurasi Fail2ban (/etc/fail2ban) karena itu diubah dari unit systemd
+# sementara di luar sandbox (security_outside, systemd-run --wait --pipe),
+# pola yang sama dengan runtime-task. Semua argumen divalidasi di kedua sisi.
+#
+# Pengunjung lewat Cloudflare / Cloudflare Tunnel tersambung dari IP
+# Cloudflare / 127.0.0.1, jadi ban iptables/nftables tidak mengenai mereka:
+# jail panel & WordPress juga menulis "deny <ip>;" ke /etc/nginx/yuuka-banned/
+# (di-include di http{}; real_ip Cloudflare per vhost membuat deny memakai IP
+# asli pengunjung).
+F2B_ENV="/etc/fail2ban/yuuka-panel.env"
+F2B_JAIL_FILE="/etc/fail2ban/jail.d/yuuka.local"
+NGINX_BAN_DIR="/etc/nginx/yuuka-banned"
+NGINX_BAN_HELPER="/usr/local/sbin/yuuka-nginx-ban"
+PANEL_AUTH_FAIL_LOG="/opt/server-panel/storage/logs/auth-fail.log"
+RE_F2B_JAIL='^(sshd|yuuka-panel|yuuka-wordpress|recidive)$'
+RE_FW_PORT='^(any|[0-9]{1,5}(:[0-9]{1,5})?)(/(tcp|udp))?$'
+
+# Satu alamat IP (v4/v6), tanpa prefix.
+valid_ip() {
+    [[ "$1" =~ ^[0-9a-fA-F:.]{2,45}$ ]] || return 1
+    python3 -I -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1])' "$1" 2>/dev/null
+}
+
+# IP atau network CIDR (v4/v6).
+valid_cidr() {
+    [[ "$1" =~ ^[0-9a-fA-F:.]{2,45}(/[0-9]{1,3})?$ ]] || return 1
+    python3 -I -c 'import ipaddress,sys; ipaddress.ip_network(sys.argv[1], strict=False)' "$1" 2>/dev/null
+}
+
+ssh_ports() {
+    local ports=""
+    if command -v sshd >/dev/null 2>&1 || [[ -x /usr/sbin/sshd ]]; then
+        ports=$(/usr/sbin/sshd -T 2>/dev/null | awk '$1=="port"{print $2}')
+        [[ -n "$ports" ]] || ports=$(grep -hiE '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | awk '{print $2}')
+        [[ -n "$ports" ]] || ports=22
+    fi
+    printf '%s\n' $ports | grep -E '^[0-9]{1,5}$' | sort -un | tr '\n' ' ' | sed 's/ $//'
+}
+
+panel_listen_ports() {
+    local vhost
+    vhost=$(panel_vhost_file)
+    [[ -n "$vhost" && -f "$vhost" ]] || return 0
+    grep -hoE '^[[:space:]]*listen[[:space:]]+(\[::\]:)?[0-9]{1,5}' "$vhost" | grep -oE '[0-9]{1,5}$' | sort -un | tr '\n' ' ' | sed 's/ $//'
+}
+
+protected_ports() {
+    printf '%s %s\n' "$(ssh_ports)" "$(panel_listen_ports)" | tr ' ' '\n' | grep -E '^[0-9]+$' | sort -un | tr '\n' ' ' | sed 's/ $//'
+}
+
+# Menjalankan "security-inner <args>" di luar sandbox PHP-FPM bila /etc
+# read-only di sini; return 1 = sudah di luar sandbox, jalankan langsung.
+security_outside() {
+    if ( : > /etc/.yuuka-rw-probe ) 2>/dev/null; then
+        rm -f /etc/.yuuka-rw-probe
+        return 1
+    fi
+    command -v systemd-run >/dev/null 2>&1 || fail "systemd-run tidak tersedia"
+    local self rc=0
+    self=$(readlink -f -- "${BASH_SOURCE[0]}")
+    systemd-run --quiet --wait --pipe --collect --unit="yuuka-security-$$-$(date +%s)" \
+        --description="Yuuka Panel: security $*" -- /bin/bash "$self" security-inner "$@" < /dev/null || rc=$?
+    exit "$rc"
+}
+
+op_security_inner() {
+    [[ -z "${SUDO_USER:-}" && "$EUID" -eq 0 ]] || fail "security-inner hanya dijalankan oleh unit systemd panel"
+    local kind="${1:-}"; shift || true
+    case "$kind" in
+        fw)  security_fw_do "$@" ;;
+        f2b) security_f2b_do "$@" ;;
+        *)   fail "Aksi keamanan tidak dikenal" ;;
+    esac
+}
+
+ufw_active() {
+    command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'
+}
+
+f2b_active() {
+    command -v fail2ban-client >/dev/null 2>&1 && fail2ban-client ping >/dev/null 2>&1
+}
+
+# --- Konfigurasi Fail2ban panel (key=value, tidak pernah di-source) --------
+f2b_key_regex() {
+    case "$1" in
+        MAXRETRY) echo '^([1-9]|[1-9][0-9]|100)$' ;;
+        WP_MAXRETRY) echo '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' ;;
+        FINDTIME) echo '^[0-9]{2,6}$' ;;
+        BANTIME) echo '^[0-9]{2,8}$' ;;
+        JAIL_SSHD|JAIL_PANEL|JAIL_WORDPRESS|JAIL_RECIDIVE) echo '^[01]$' ;;
+        IGNOREIP) echo '^[0-9a-fA-F:./ ]{0,2000}$' ;;
+        *) return 1 ;;
+    esac
+}
+
+f2b_default() {
+    case "$1" in
+        MAXRETRY) echo 5 ;; WP_MAXRETRY) echo 10 ;; FINDTIME) echo 600 ;; BANTIME) echo 3600 ;;
+        JAIL_SSHD|JAIL_PANEL|JAIL_WORDPRESS|JAIL_RECIDIVE) echo 1 ;;
+        IGNOREIP) echo "" ;;
+    esac
+}
+
+f2b_env_get() {
+    local key="$1" re val=""
+    re=$(f2b_key_regex "$key") || return 1
+    [[ -f "$F2B_ENV" ]] && val=$(grep -E "^${key}=" "$F2B_ENV" | tail -n 1 | cut -d= -f2-)
+    [[ "$val" =~ $re ]] || val=$(f2b_default "$key")
+    printf '%s' "$val"
+}
+
+f2b_env_set() {
+    local key="$1" val="$2" re tmp
+    re=$(f2b_key_regex "$key") || fail "Kunci pengaturan Fail2ban tidak dikenal"
+    [[ "$val" =~ $re ]] || fail "Nilai tidak valid untuk ${key}"
+    case "$key" in
+        FINDTIME) (( val >= 60 && val <= 604800 )) || fail "Rentang deteksi harus 60-604800 detik" ;;
+        BANTIME)  (( val >= 60 && val <= 31536000 )) || fail "Lama blokir harus 60 detik - 1 tahun" ;;
+    esac
+    install -d -m 755 "$(dirname "$F2B_ENV")"
+    tmp=$(mktemp "${F2B_ENV}.XXXXXX")
+    [[ -f "$F2B_ENV" ]] && grep -vE "^${key}=" "$F2B_ENV" > "$tmp" || true
+    printf '%s=%s\n' "$key" "$val" >> "$tmp"
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$F2B_ENV"
+}
+
+f2b_write_static_files() {
+    install -d -m 755 "$NGINX_BAN_DIR"
+    cat > "$NGINX_BAN_HELPER" <<'HELPER_EOF'
+#!/bin/bash
+# Dikelola Yuuka Panel (panel-exec.sh security-f2b apply) - dipanggil
+# action Fail2ban "yuuka-nginx-deny": add|del <jail> <ip>, flush <jail>.
+set -euo pipefail
+dir=/etc/nginx/yuuka-banned
+cmd="${1:-}" jail="${2:-}" ip="${3:-}"
+[[ "$jail" =~ ^[a-z0-9-]{1,32}$ ]] || exit 2
+if [[ "$cmd" == add || "$cmd" == del ]]; then
+    [[ "$ip" =~ ^[0-9a-fA-F:.]{2,45}$ ]] || exit 2
+    python3 -I -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1])' "$ip" 2>/dev/null || exit 2
+fi
+mkdir -p "$dir"
+f="$dir/$jail.conf"
+exec 9>"$dir/.lock"
+flock 9
+[[ -f "$f" ]] || : > "$f"
+cp -p "$f" "$f.bak"
+case "$cmd" in
+    add)   grep -qxF "deny $ip;" "$f" || printf 'deny %s;\n' "$ip" >> "$f" ;;
+    del)   grep -vxF "deny $ip;" "$f" > "$f.new" || true; mv -f "$f.new" "$f" ;;
+    flush) : > "$f" ;;
+    *)     rm -f "$f.bak"; exit 2 ;;
+esac
+if nginx -t >/dev/null 2>&1; then
+    systemctl reload nginx >/dev/null 2>&1 || nginx -s reload >/dev/null 2>&1 || true
+else
+    mv -f "$f.bak" "$f"
+fi
+rm -f "$f.bak"
+HELPER_EOF
+    chmod 755 "$NGINX_BAN_HELPER"
+
+    cat > /etc/fail2ban/action.d/yuuka-nginx-deny.conf <<'ACTION_EOF'
+# Dikelola Yuuka Panel. Blokir di Nginx (pengunjung lewat Cloudflare/Tunnel).
+[Definition]
+actionstart = /usr/local/sbin/yuuka-nginx-ban flush <name>
+actionstop = /usr/local/sbin/yuuka-nginx-ban flush <name>
+actioncheck =
+actionban = /usr/local/sbin/yuuka-nginx-ban add <name> <ip>
+actionunban = /usr/local/sbin/yuuka-nginx-ban del <name> <ip>
+allowipv6 = auto
+
+[Init]
+name = default
+ACTION_EOF
+
+    # Baris ditulis panel (Auth::recordAuthFailure): hanya timestamp + IP
+    # yang sudah divalidasi - username tidak pernah ikut, jadi tidak bisa
+    # dipakai untuk menyelipkan IP lain ke regex.
+    cat > /etc/fail2ban/filter.d/yuuka-panel.conf <<'FILTER_EOF'
+# Dikelola Yuuka Panel: login panel / kode 2FA salah.
+[Definition]
+failregex = ^\s*yuuka-panel-auth-fail ip=<ADDR>$
+ignoreregex =
+datepattern = ^%%Y-%%m-%%dT%%H:%%M:%%S%%z
+FILTER_EOF
+
+    # Format log Nginx "combined": $remote_addr di awal baris (IP asli via
+    # real_ip Cloudflare). wp-login.php yang gagal menjawab 200 (form tampil
+    # lagi), yang berhasil 302 - jadi hanya POST berstatus 200 dihitung.
+    cat > /etc/fail2ban/filter.d/yuuka-wordpress.conf <<'FILTER_EOF'
+# Dikelola Yuuka Panel: brute force wp-login.php / xmlrpc.php.
+[Definition]
+# Fail2ban membuang teks tanggal dari baris sebelum failregex dicocokkan,
+# sehingga "[26/Dec/2026:10:00:00 +0000]" tersisa "[]".
+failregex = ^<ADDR> \S+ \S+ \[\] "POST /(?:[^" ]*/)?(?:wp-login\.php|xmlrpc\.php)(?:\?[^" ]*)? HTTP/[0-9.]+" 200 
+ignoreregex =
+datepattern = ^[^\[]*\[({DATE})
+FILTER_EOF
+
+    printf '%s\n' "# Dikelola Yuuka Panel: IP yang diblokir Fail2ban (jail panel & WordPress)." \
+        "include ${NGINX_BAN_DIR}/*.conf;" > /etc/nginx/conf.d/yuuka-banned.conf
+    chmod 644 /etc/nginx/conf.d/yuuka-banned.conf
+
+    # Glob logpath jail WordPress harus selalu cocok minimal satu file,
+    # kalau tidak jail gagal dimuat di server yang belum punya website.
+    if [[ -d /var/log/nginx && ! -e /var/log/nginx/yuuka-f2b-access.log ]]; then
+        install -m 640 -o root -g adm /dev/null /var/log/nginx/yuuka-f2b-access.log 2>/dev/null \
+            || install -m 640 /dev/null /var/log/nginx/yuuka-f2b-access.log
+    fi
+
+    if [[ ! -f "$PANEL_AUTH_FAIL_LOG" ]]; then
+        install -m 640 -o panel -g panel /dev/null "$PANEL_AUTH_FAIL_LOG" 2>/dev/null \
+            || install -m 640 /dev/null "$PANEL_AUTH_FAIL_LOG"
+    fi
+}
+
+f2b_build_jail() {
+    local maxretry findtime bantime wp_max ignore ssh_p panel_p sshd_on=false sshd_backend="" panel_on=false wp_on=false rec_on=false
+    maxretry=$(f2b_env_get MAXRETRY); findtime=$(f2b_env_get FINDTIME); bantime=$(f2b_env_get BANTIME)
+    wp_max=$(f2b_env_get WP_MAXRETRY); ignore=$(f2b_env_get IGNOREIP)
+    ssh_p=$(ssh_ports); panel_p=$(panel_listen_ports)
+
+    local cidr clean=""
+    for cidr in $ignore; do valid_cidr "$cidr" && clean+=" ${cidr}"; done
+
+    if [[ "$(f2b_env_get JAIL_SSHD)" == 1 && -n "$ssh_p" ]]; then
+        if [[ -d /run/systemd/system ]] && python3 -I -c 'import systemd.journal' 2>/dev/null; then
+            sshd_on=true; sshd_backend="backend = systemd"
+        elif [[ -f /var/log/auth.log ]]; then
+            sshd_on=true; sshd_backend=$'backend = auto\nlogpath = /var/log/auth.log'
+        fi
+    fi
+    [[ "$(f2b_env_get JAIL_PANEL)" == 1 ]] && panel_on=true
+    [[ "$(f2b_env_get JAIL_WORDPRESS)" == 1 ]] && wp_on=true
+    if [[ "$(f2b_env_get JAIL_RECIDIVE)" == 1 ]] && grep -qE '^[[:space:]]*logtarget[[:space:]]*=[[:space:]]*/var/log/fail2ban.log' /etc/fail2ban/fail2ban.conf /etc/fail2ban/fail2ban.local 2>/dev/null; then
+        rec_on=true
+    fi
+    local panel_ports_csv="http,https"
+    [[ -n "$panel_p" ]] && panel_ports_csv+=",${panel_p// /,}"
+
+    cat <<JAIL_EOF
+# Dikelola Yuuka Panel (Sistem > Keamanan Server) - jangan diedit manual,
+# ditulis ulang setiap perubahan. Nilai: ${F2B_ENV}.
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1${clean}
+bantime = ${bantime}
+findtime = ${findtime}
+maxretry = ${maxretry}
+
+[sshd]
+enabled = ${sshd_on}
+port = ${ssh_p// /,}
+${sshd_backend}
+
+[yuuka-panel]
+enabled = ${panel_on}
+filter = yuuka-panel
+backend = auto
+logpath = ${PANEL_AUTH_FAIL_LOG}
+port = ${panel_ports_csv}
+action = yuuka-nginx-deny[name=yuuka-panel]
+         %(action_)s
+
+[yuuka-wordpress]
+enabled = ${wp_on}
+filter = yuuka-wordpress
+backend = auto
+logpath = /var/log/nginx/*-access.log
+maxretry = ${wp_max}
+port = http,https
+action = yuuka-nginx-deny[name=yuuka-wordpress]
+         %(action_)s
+
+[recidive]
+enabled = ${rec_on}
+backend = auto
+logpath = /var/log/fail2ban.log
+banaction = %(banaction_allports)s
+bantime = 604800
+findtime = 86400
+maxretry = 5
+JAIL_EOF
+}
+
+f2b_restart_service() {
+    if [[ -d /run/systemd/system ]]; then
+        systemctl enable fail2ban >/dev/null 2>&1 || true
+        if systemctl is-active --quiet fail2ban; then
+            fail2ban-client reload >/dev/null 2>&1 || systemctl restart fail2ban
+        else
+            systemctl restart fail2ban
+        fi
+    elif f2b_active; then
+        fail2ban-client reload >/dev/null 2>&1
+    else
+        fail2ban-client -x start >/dev/null
+    fi
+}
+
+security_f2b_apply() {
+    command -v fail2ban-client >/dev/null 2>&1 || fail "Fail2ban belum terpasang - pasang dulu dari halaman Keamanan Server"
+    f2b_write_static_files
+    if ! nginx -t >/dev/null 2>&1; then
+        rm -f /etc/nginx/conf.d/yuuka-banned.conf
+        nginx -t >/dev/null 2>&1 && fail "Konfigurasi blokir Nginx ditolak nginx -t (dibatalkan)"
+    fi
+    local new old=""
+    new=$(mktemp)
+    f2b_build_jail > "$new"
+    [[ -f "$F2B_JAIL_FILE" ]] && { old=$(mktemp); cp -p "$F2B_JAIL_FILE" "$old"; }
+    install -m 644 "$new" "$F2B_JAIL_FILE"
+    rm -f "$new"
+    local test_out
+    if ! test_out=$(fail2ban-client -t 2>&1); then
+        if [[ -n "$old" ]]; then mv -f "$old" "$F2B_JAIL_FILE"; else rm -f "$F2B_JAIL_FILE"; fi
+        fail "Konfigurasi Fail2ban ditolak (dibatalkan): $(tail -n 3 <<<"$test_out" | tr '\n' ' ')"
+    fi
+    rm -f "${old:-/nonexistent}"
+    systemctl reload nginx >/dev/null 2>&1 || nginx -s reload >/dev/null 2>&1 || true
+    f2b_restart_service || fail "Fail2ban gagal dijalankan ulang, cek: journalctl -u fail2ban"
+    echo "OK: konfigurasi Fail2ban diterapkan"
+}
+
+security_f2b_do() {
+    local action="${1:-}"; shift || true
+    case "$action" in
+        apply) security_f2b_apply ;;
+        set)
+            local key="${1:-}" val="${2:-}"
+            [[ "$key" != "IGNOREIP" ]] || fail "Pakai ignore-add / ignore-del untuk whitelist"
+            f2b_env_set "$key" "$val"
+            if command -v fail2ban-client >/dev/null 2>&1; then security_f2b_apply; else echo "OK: disimpan"; fi
+            ;;
+        ignore-add|ignore-del)
+            local cidr="${1:-}" cur out="" x
+            valid_cidr "$cidr" || fail "IP / CIDR tidak valid"
+            cur=$(f2b_env_get IGNOREIP)
+            for x in $cur; do [[ "$x" == "$cidr" ]] || out+="${out:+ }${x}"; done
+            if [[ "$action" == "ignore-add" ]]; then
+                (( $(wc -w <<<"$out") < 50 )) || fail "Whitelist maksimal 50 entri"
+                out+="${out:+ }${cidr}"
+            fi
+            f2b_env_set IGNOREIP "$out"
+            if command -v fail2ban-client >/dev/null 2>&1; then security_f2b_apply; else echo "OK: disimpan"; fi
+            ;;
+        ban)
+            local jail="${1:-}" ip="${2:-}"
+            require_match "$jail" "$RE_F2B_JAIL" "jail"
+            valid_ip "$ip" || fail "IP tidak valid"
+            f2b_active || fail "Fail2ban tidak berjalan"
+            fail2ban-client set "$jail" banip "$ip" >/dev/null || fail "Gagal memblokir ${ip} (jail ${jail} aktif?)"
+            echo "OK: ${ip} diblokir (${jail})"
+            ;;
+        unban)
+            local jail="${1:-}" ip="${2:-}"
+            valid_ip "$ip" || fail "IP tidak valid"
+            f2b_active || fail "Fail2ban tidak berjalan"
+            if [[ "$jail" == "all" ]]; then
+                fail2ban-client unban "$ip" >/dev/null || fail "Gagal membuka blokir ${ip}"
+            else
+                require_match "$jail" "$RE_F2B_JAIL" "jail"
+                fail2ban-client set "$jail" unbanip "$ip" >/dev/null || fail "Gagal membuka blokir ${ip}"
+            fi
+            echo "OK: blokir ${ip} dibuka"
+            ;;
+        *) fail "Aksi Fail2ban tidak dikenal" ;;
+    esac
+}
+
+# --- UFW ------------------------------------------------------------------
+ufw_port_is_protected() {
+    local port="$1" p
+    for p in $(protected_ports); do [[ "$port" == "$p" ]] && return 0; done
+    return 1
+}
+
+security_fw_do() {
+    command -v ufw >/dev/null 2>&1 || fail "UFW tidak terpasang"
+    local action="${1:-}"; shift || true
+    case "$action" in
+        enable)
+            local p
+            for p in $(protected_ports); do ufw allow "${p}/tcp" >/dev/null; done
+            ufw --force enable >/dev/null
+            echo "OK: firewall aktif (port terlindungi dibuka: $(protected_ports))"
+            ;;
+        disable)
+            ufw disable >/dev/null
+            echo "OK: firewall dimatikan"
+            ;;
+        allow|deny)
+            local spec="${1:-}" from="${2:-}" port proto="" lo hi
+            require_match "$spec" "$RE_FW_PORT" "port"
+            port="${spec%%/*}"; [[ "$spec" == */* ]] && proto="${spec##*/}"
+            [[ -z "$from" ]] || valid_cidr "$from" || fail "IP / CIDR sumber tidak valid"
+            if [[ "$port" == "any" ]]; then
+                [[ -n "$from" ]] || fail "Port 'any' hanya bisa dipakai bersama IP sumber"
+                [[ -z "$proto" ]] || fail "Port 'any' tidak memakai protokol"
+            else
+                lo="${port%%:*}"; hi="${port##*:}"
+                (( lo >= 1 && lo <= 65535 && hi >= 1 && hi <= 65535 && lo <= hi )) || fail "Port harus 1-65535"
+                [[ "$port" != *:* || -n "$proto" ]] || fail "Rentang port wajib memilih tcp atau udp"
+            fi
+            if [[ "$action" == "deny" && -z "$from" ]]; then
+                [[ "$port" != *:* ]] || fail "Deny rentang port tanpa IP sumber tidak diizinkan dari panel"
+                ufw_port_is_protected "$port" && fail "Port ${port} dipakai SSH/panel - menutupnya akan mengunci akses ke server"
+            fi
+            local -a argv=()
+            if [[ -z "$from" ]]; then
+                argv=("$action" "$spec")
+            else
+                [[ "$action" == "deny" ]] && argv=(prepend deny) || argv=(allow)
+                argv+=(from "$from")
+                if [[ "$port" != "any" ]]; then
+                    argv+=(to any port "$port")
+                    [[ -n "$proto" ]] && argv+=(proto "$proto")
+                fi
+            fi
+            local out
+            out=$(ufw "${argv[@]}" 2>&1) || fail "UFW menolak aturan: ${out}"
+            echo "OK: ${out}"
+            ;;
+        delete)
+            local idx="${1:-}" spec="${2:-}" line p
+            [[ "$idx" =~ ^[0-9]{1,4}$ ]] || fail "Nomor aturan tidak valid"
+            [[ "$spec" =~ ^ufw\ [A-Za-z0-9\ ./:\'_-]{1,200}$ ]] || fail "Aturan tidak valid"
+            mapfile -t _rules < <(ufw show added 2>/dev/null | grep '^ufw ')
+            line="${_rules[$idx]:-}"
+            [[ -n "$line" && "$line" == "$spec" ]] || fail "Daftar aturan sudah berubah - muat ulang halaman"
+            if [[ "$spec" =~ ^ufw\ (allow|limit)\  && ! "$spec" =~ \ from\  ]]; then
+                [[ "$spec" == *OpenSSH* ]] && fail "Aturan SSH tidak bisa dihapus dari panel (mencegah terkunci di luar server)"
+                for p in $(protected_ports); do
+                    [[ "$spec" =~ (^|[^0-9])${p}(/|$|\ ) ]] && fail "Aturan untuk port ${p} (SSH/panel) tidak bisa dihapus dari panel"
+                done
+            fi
+            local -a words=()
+            mapfile -t words < <(xargs -n1 <<<"$spec")
+            [[ "${words[0]:-}" == "ufw" && ${#words[@]} -ge 2 ]] || fail "Aturan tidak valid"
+            ufw --force delete "${words[@]:1}" >/dev/null || fail "Gagal menghapus aturan"
+            echo "OK: aturan dihapus"
+            ;;
+        *) fail "Aksi firewall tidak dikenal" ;;
+    esac
+}
+
+op_security_fw() {
+    # Validasi awal di sini juga (sebelum keluar sandbox).
+    case "${1:-}" in enable|disable|allow|deny|delete) ;; *) fail "Aksi firewall tidak dikenal" ;; esac
+    security_outside fw "$@" || security_fw_do "$@"
+}
+
+op_security_f2b() {
+    case "${1:-}" in apply|set|ignore-add|ignore-del|ban|unban) ;; *) fail "Aksi Fail2ban tidak dikenal" ;; esac
+    security_outside f2b "$@" || security_f2b_do "$@"
+}
+
+# Status (read-only, berjalan di dalam sandbox).
+op_security_status() {
+    echo "ssh_ports:$(ssh_ports)"
+    echo "panel_ports:$(panel_listen_ports)"
+    echo "protected:$(protected_ports)"
+    if command -v ufw >/dev/null 2>&1; then
+        echo "ufw:1"
+        ufw_active && echo "ufw_active:1" || echo "ufw_active:0"
+        ufw status verbose 2>/dev/null | sed -n 's/^Default: /ufw_default:/p'
+        ufw show added 2>/dev/null | grep '^ufw ' | sed 's/^/rule:/'
+    else
+        echo "ufw:0"
+    fi
+    if command -v fail2ban-client >/dev/null 2>&1; then
+        echo "f2b:1"
+        local k
+        for k in MAXRETRY WP_MAXRETRY FINDTIME BANTIME JAIL_SSHD JAIL_PANEL JAIL_WORDPRESS JAIL_RECIDIVE IGNOREIP; do
+            echo "conf:${k}=$(f2b_env_get "$k")"
+        done
+        if f2b_active; then
+            echo "f2b_active:1"
+            local jails j st
+            jails=$(fail2ban-client status 2>/dev/null | sed -n 's/.*Jail list:[[:space:]]*//p' | tr -d ' ' | tr ',' ' ')
+            for j in $jails; do
+                [[ "$j" =~ ^[a-zA-Z0-9_-]{1,40}$ ]] || continue
+                st=$(fail2ban-client status "$j" 2>/dev/null) || continue
+                printf 'jail:%s|%s|%s|%s|%s\n' "$j" \
+                    "$(sed -n 's/.*Currently failed:[[:space:]]*//p' <<<"$st")" \
+                    "$(sed -n 's/.*Currently banned:[[:space:]]*//p' <<<"$st")" \
+                    "$(sed -n 's/.*Total banned:[[:space:]]*//p' <<<"$st")" \
+                    "$(sed -n 's/.*Banned IP list:[[:space:]]*//p' <<<"$st" | tr -s ' ')"
+            done
+        else
+            echo "f2b_active:0"
+        fi
+    else
+        echo "f2b:0"
+    fi
     return 0
 }
 
@@ -2357,6 +2872,7 @@ op_runtime_task() {
         node:add|node:update|node:default) require_match "$arg" "$RE_RUNTIME_NODE_ARG" "versi Node.js" ;;
         python:add|python:update)          require_match "$arg" "$RE_RUNTIME_PY_ARG" "versi Python" ;;
         tool:install|tool:update|tool:remove) require_match "$arg" "$RE_RUNTIME_TOOL_ARG" "tool" ;;
+        security:install|security:remove) require_match "$arg" '^fail2ban$' "paket keamanan" ;;
         *) fail "Aksi runtime tidak dikenal: ${kind} ${action}" ;;
     esac
     [[ "$action" == "add" || "$action" == "default" ]] && [[ "$arg" == "all" ]] && fail "'all' hanya untuk update"
@@ -4410,6 +4926,10 @@ case "$SUBCOMMAND" in
     pm2-deploy-job)        op_pm2_deploy_job "$@" ;;
     pm2-deploy-status)     op_pm2_deploy_status "$@" ;;
     pm2-deploy-list)       op_pm2_deploy_list ;;
+    security-status)       op_security_status ;;
+    security-fw)           op_security_fw "$@" ;;
+    security-f2b)          op_security_f2b "$@" ;;
+    security-inner)        op_security_inner "$@" ;;
     pm2-ecosystem-read)    op_pm2_ecosystem_read "$@" ;;
     pm2-start)             op_pm2_start "$@" ;;
     pm2-stop)              op_pm2_stop "$@" ;;

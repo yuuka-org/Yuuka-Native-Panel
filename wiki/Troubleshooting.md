@@ -458,6 +458,21 @@ Build Command aplikasi dengan `go mod tidy`, lalu **Simpan & Redeploy**.
 Pesan `no Go files in ...` berarti package `main` tidak di root folder:
 isi Build Command `go build -o bin/app ./cmd/<nama>`.
 
+## Panel/website tidak bisa dibuka dari satu IP saja (timeout atau 403)
+
+Kemungkinan besar IP itu diblokir Fail2ban (terlalu sering salah password
+panel, SSH, atau `wp-login.php`). Cek dan buka lewat SSH:
+`sudo yp security status` lalu `sudo yp security unban <ip>`. Detail:
+[Pemulihan Akun Admin § Terblokir](Pemulihan-Akun-Admin.md#terblokir-firewall--fail2ban).
+
+## Fail2ban: "Konfigurasi Fail2ban ditolak (dibatalkan)"
+
+Konfigurasi baru gagal `fail2ban-client -t`, jadi `jail.d/yuuka.local`
+dikembalikan ke versi sebelumnya. Penyebab umum: file `jail.local` /
+`jail.d/*.local` buatan manual yang bentrok. Lihat detailnya dengan
+`sudo fail2ban-client -t`. Jail `sshd` otomatis dinonaktifkan bila tidak
+ada journal systemd maupun `/var/log/auth.log`.
+
 ## SSH tersambung lalu `connection reset by peer` setelah update panel
 
 **Gejala**: koneksi TCP ke port SSH berhasil, klien menampilkan "Starting

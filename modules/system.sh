@@ -72,14 +72,22 @@ module_system_firewall() {
         return 0
     fi
 
+    # Port SSH yang benar-benar dipakai sshd - profil "OpenSSH" hanya membuka
+    # 22, jadi server dengan SSH di port lain akan terkunci begitu UFW aktif.
+    local ssh_port ssh_ports
+    ssh_ports=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2}' | grep -E '^[0-9]{1,5}$' | sort -un)
+    [[ -n "$ssh_ports" ]] || ssh_ports=$(grep -hiE '^[[:space:]]*Port[[:space:]]+[0-9]+' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | awk '{print $2}' | sort -un)
     ufw allow OpenSSH >>"$INSTALL_LOG_FILE" 2>&1 || true
+    for ssh_port in $ssh_ports; do
+        ufw allow "${ssh_port}/tcp" >>"$INSTALL_LOG_FILE" 2>&1 || true
+    done
     ufw allow 80/tcp >>"$INSTALL_LOG_FILE" 2>&1 || true
     ufw allow 443/tcp >>"$INSTALL_LOG_FILE" 2>&1 || true
 
     if ufw status | grep -q "Status: active"; then
         log_ok "UFW sudah aktif, rule ditambahkan/dipastikan ada"
     else
-        if confirm "UFW belum aktif. Aktifkan firewall sekarang (allow SSH, 80, 443)?" "Y"; then
+        if confirm "UFW belum aktif. Aktifkan firewall sekarang (allow SSH ${ssh_ports//$'\n'/,}, 80, 443)?" "Y"; then
             ufw --force enable >>"$INSTALL_LOG_FILE" 2>&1
             log_ok "UFW diaktifkan"
         else

@@ -68,6 +68,7 @@ source "${SCRIPT_DIR}/modules/ssl.sh"
 source "${SCRIPT_DIR}/modules/terminal.sh"
 # shellcheck source=modules/panel.sh
 source "${SCRIPT_DIR}/modules/panel.sh"
+source "${SCRIPT_DIR}/modules/security.sh"
 
 if [[ ! -d "$PANEL_ROOT" ]]; then
     die "Panel belum pernah di-deploy (${PANEL_ROOT} tidak ada). Jalankan 'sudo bash install.sh' dulu untuk instalasi pertama."
@@ -138,6 +139,7 @@ fi
 module_terminal_run_all || log_warn "Rebuild Terminal tidak lengkap - menu Terminal di panel mungkin tidak berfungsi, cek log di atas. Bisa dicoba lagi: sudo yp custom-build terminal"
 
 module_ssl_run_all
+module_security_refresh
 
 if command_exists yp; then
     log_step "Menerapkan perbaikan config (yp repair panel)"

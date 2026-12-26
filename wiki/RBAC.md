@@ -24,6 +24,7 @@ Sumber: `panel-src/app/helpers/rbac.php:16-48`.
 | `server.manage_configuration` | ✅ | | | |
 | `users.manage` | ✅ | | | |
 | `settings.manage` | ✅ | | | |
+| `security.manage` | ✅ | | | |
 | `cloudflare.manage` | ✅ | | | |
 | `website.create` | ✅ | ✅ | | |
 | `website.delete` | ✅ | ✅ | | |

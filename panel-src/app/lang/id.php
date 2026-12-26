@@ -51,6 +51,7 @@ return [
         'log' => 'Log',
         'cloudflare_tunnel' => 'Cloudflare Tunnel',
         'system' => 'Sistem',
+        'security' => 'Firewall & Fail2ban',
         'terminal' => 'Terminal',
         'user_management' => 'Manajemen User',
         'settings' => 'Pengaturan',

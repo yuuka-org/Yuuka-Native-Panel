@@ -22,6 +22,7 @@ $links = [
     ['href' => '/logs', 'icon' => 'bi-file-text', 'label' => t('sidebar.log'), 'perm' => 'logs.view', 'group' => 'server'],
     ['href' => '/cloudflare', 'icon' => 'bi-cloud', 'label' => t('sidebar.cloudflare_tunnel'), 'perm' => 'monitoring.view', 'group' => 'server'],
     ['href' => '/system', 'icon' => 'bi-arrow-repeat', 'label' => t('sidebar.system'), 'perm' => 'monitoring.view', 'group' => 'server', 'match' => ['system', 'php_settings']],
+    ['href' => '/security', 'icon' => 'bi-shield-lock', 'label' => t('sidebar.security'), 'perm' => 'security.manage', 'group' => 'server'],
     ['href' => '/terminal', 'icon' => 'bi-terminal', 'label' => t('sidebar.terminal'), 'perm' => 'terminal.access', 'group' => 'server'],
     ['href' => '/users', 'icon' => 'bi-people', 'label' => t('sidebar.user_management'), 'perm' => 'users.manage', 'group' => 'panel'],
     // Same "single sidebar slot, several physical pages" pattern as the

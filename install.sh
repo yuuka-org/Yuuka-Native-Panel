@@ -23,6 +23,8 @@ export NONINTERACTIVE
 source "${SCRIPT_DIR}/modules/lib.sh"
 # shellcheck source=modules/system.sh
 source "${SCRIPT_DIR}/modules/system.sh"
+# shellcheck source=modules/security.sh
+source "${SCRIPT_DIR}/modules/security.sh"
 # shellcheck source=modules/openssl.sh
 source "${SCRIPT_DIR}/modules/openssl.sh"
 # shellcheck source=modules/mariadb.sh
@@ -171,6 +173,7 @@ main() {
 
     print_section "13. Finalisasi Service"
     step_progress
+    module_security_run_all || log_warn "Fail2ban belum aktif - bisa dicoba lagi: sudo yp security install fail2ban"
     systemctl restart nginx mariadb "php${PHP_DEFAULT_VERSION}-fpm" >>"$INSTALL_LOG_FILE" 2>&1 || true
     log_ok "Service inti direstart"
 

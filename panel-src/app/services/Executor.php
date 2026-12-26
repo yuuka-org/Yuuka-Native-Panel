@@ -27,6 +27,7 @@ final class Executor
         'certbot-issue', 'certbot-remove', 'panel-ssl-issue', 'ssl-manual-upload',
         'service-status', 'service-restart',
         'runtime-status', 'runtime-task', 'runtime-task-status',
+        'security-status', 'security-fw', 'security-f2b',
         'php-ext-status', 'php-ini-get', 'php-ini-set',
         'installer-version-info', 'installer-check-update',
         'installer-self-update', 'installer-self-update-status',

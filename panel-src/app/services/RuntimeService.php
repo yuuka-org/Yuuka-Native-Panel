@@ -182,6 +182,7 @@ final class RuntimeService
             'python' => in_array($action, ['add', 'update'], true)
                 && ($arg === 'all' ? $action === 'update' : in_array($arg, self::PYTHON_CATALOG, true)),
             'tool' => in_array($action, ['install', 'update', 'remove'], true) && isset(self::TOOLS[$arg]),
+            'security' => in_array($action, ['install', 'remove'], true) && $arg === 'fail2ban',
             default => false,
         };
         if (!$valid) {

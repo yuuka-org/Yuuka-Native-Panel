@@ -102,6 +102,14 @@ Pemakaian: yp <aksi> <target> [args...]
   yp node <list|add|update|default> [major]  (mis. yp node add 22, yp node update all, yp node default 22)
   yp python <list|add|update> [versi]  (mis. yp python add 3.13, yp python update all) - lewat uv, untuk aplikasi Python
   yp tool <list|install|update|remove> [composer|wp-cli|go|bun]
+  yp security [status]   (firewall UFW + Fail2ban)
+  yp security <install|remove> fail2ban
+  yp security unban <ip> [jail]   (mis. IP admin sendiri terblokir)
+  yp security ban <ip> [sshd|yuuka-panel|yuuka-wordpress|recidive]
+  yp security whitelist <add|del> <ip/cidr>   (tidak pernah diblokir Fail2ban)
+  yp security firewall <enable|disable>
+  yp security firewall <allow|deny> <port[/tcp|udp]|any> [ip/cidr-sumber]
+  yp security firewall delete <nomor>
   yp help
 USAGE
 }
@@ -897,6 +905,96 @@ cmd_tool() {
 }
 
 # ---------------------------------------------------------------------------
+# security - Firewall (UFW) & Fail2ban. Validasi + perlindungan port SSH/panel
+# ada di panel-exec.sh (sama persis dengan Sistem > Keamanan Server).
+# ---------------------------------------------------------------------------
+security_exec() {
+    local script="${PANEL_ROOT}/scripts/panel-exec.sh"
+    [[ -f "$script" ]] || die "panel-exec.sh tidak ditemukan di ${script} - jalankan 'sudo yp repair panel'"
+    bash "$script" "$@"
+}
+
+cmd_security_status() {
+    local out line
+    out=$(security_exec security-status) || die "Gagal membaca status keamanan"
+    log_step "Firewall (UFW)"
+    if grep -qx 'ufw:1' <<<"$out"; then
+        if grep -qx 'ufw_active:1' <<<"$out"; then log_ok "UFW aktif"; else log_warn "UFW tidak aktif"; fi
+        log_info "Port SSH/panel (selalu dibuka): $(sed -n 's/^protected://p' <<<"$out")"
+        local i=0
+        while IFS= read -r line; do
+            printf '  [%d] %s\n' "$i" "${line#ufw }"
+            i=$((i + 1))
+        done < <(sed -n 's/^rule://p' <<<"$out")
+        (( i > 0 )) || log_info "Belum ada aturan"
+    else
+        log_warn "UFW tidak terpasang"
+    fi
+    log_step "Fail2ban"
+    if ! grep -qx 'f2b:1' <<<"$out"; then
+        log_warn "Fail2ban belum terpasang - pasang: sudo yp security install fail2ban"
+        return 0
+    fi
+    if ! grep -qx 'f2b_active:1' <<<"$out"; then
+        log_warn "Fail2ban terpasang tapi tidak berjalan (cek: journalctl -u fail2ban)"
+        return 0
+    fi
+    log_ok "Fail2ban berjalan"
+    local jail failed banned total ips
+    while IFS='|' read -r jail failed banned total ips; do
+        printf '  %-16s gagal:%-4s diblokir:%-4s total:%-5s %s\n' "$jail" "$failed" "$banned" "$total" "$ips"
+    done < <(sed -n 's/^jail://p' <<<"$out")
+    log_info "Whitelist: $(sed -n 's/^conf:IGNOREIP=//p' <<<"$out")"
+}
+
+cmd_security() {
+    local sub="${1:-status}" a="${2:-}" b="${3:-}" c="${4:-}"
+    case "$sub" in
+        status) cmd_security_status ;;
+        install|remove)
+            [[ "$a" == "fail2ban" ]] || die "Pemakaian: yp security ${sub} fail2ban"
+            # shellcheck source=/dev/null
+            source "${INSTALLER_DIR}/modules/security.sh"
+            "module_security_fail2ban_${sub}"
+            ;;
+        apply) security_exec security-f2b apply ;;
+        unban)
+            [[ -n "$a" ]] || die "Pemakaian: yp security unban <ip> [jail]"
+            security_exec security-f2b unban "${b:-all}" "$a"
+            ;;
+        ban)
+            [[ -n "$a" ]] || die "Pemakaian: yp security ban <ip> [sshd|yuuka-panel|yuuka-wordpress|recidive]"
+            security_exec security-f2b ban "${b:-sshd}" "$a"
+            ;;
+        whitelist)
+            case "$a" in
+                add) security_exec security-f2b ignore-add "$b" ;;
+                del|remove) security_exec security-f2b ignore-del "$b" ;;
+                *) die "Pemakaian: yp security whitelist <add|del> <ip/cidr>" ;;
+            esac
+            ;;
+        firewall)
+            case "$a" in
+                enable|disable) security_exec security-fw "$a" ;;
+                allow|deny)
+                    [[ -n "$b" ]] || die "Pemakaian: yp security firewall ${a} <port[/tcp|udp]|any> [ip/cidr-sumber]"
+                    security_exec security-fw "$a" "$b" "$c"
+                    ;;
+                delete)
+                    [[ "$b" =~ ^[0-9]+$ ]] || die "Pemakaian: yp security firewall delete <nomor dari 'yp security status'>"
+                    local spec
+                    spec=$(security_exec security-status | sed -n 's/^rule://p' | sed -n "$((b + 1))p")
+                    [[ -n "$spec" ]] || die "Aturan nomor ${b} tidak ada"
+                    security_exec security-fw delete "$b" "$spec"
+                    ;;
+                *) die "Pemakaian: yp security firewall <enable|disable|allow|deny|delete> ..." ;;
+            esac
+            ;;
+        *) usage; exit 2 ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # custom-build <module>
 # ---------------------------------------------------------------------------
 cmd_custom_build() {
@@ -1057,6 +1155,7 @@ case "$ACTION" in
     node) cmd_node "$TARGET" "${3:-}" ;;
     python) cmd_python "$TARGET" "${3:-}" ;;
     tool) cmd_tool "$TARGET" "${3:-}" ;;
+    security) cmd_security "$TARGET" "${3:-}" "${4:-}" "${5:-}" ;;
     help|--help|-h|"") usage ;;
     *)
         echo "Aksi tidak dikenal: ${ACTION}" >&2

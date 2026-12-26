@@ -94,8 +94,28 @@ final class Auth
         return (int) $stmt->fetchColumn() >= self::MAX_ATTEMPTS;
     }
 
+    /**
+     * Satu baris per login / kode 2FA gagal untuk jail Fail2ban "yuuka-panel"
+     * (Sistem > Keamanan Server). Hanya waktu + IP yang sudah divalidasi -
+     * username tidak pernah ditulis, jadi isinya tidak bisa dipakai untuk
+     * menyelipkan IP orang lain ke regex Fail2ban. Gagal menulis tidak boleh
+     * menggagalkan login.
+     */
+    private static function logAuthFailure(): void
+    {
+        $ip = self::clientIp();
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return;
+        }
+        $line = date('Y-m-d\TH:i:sP') . ' yuuka-panel-auth-fail ip=' . $ip . "\n";
+        @file_put_contents(LOG_PATH . '/auth-fail.log', $line, FILE_APPEND | LOCK_EX);
+    }
+
     private static function recordAttempt(string $username, bool $success): void
     {
+        if (!$success) {
+            self::logAuthFailure();
+        }
         $stmt = Database::app()->prepare(
             'INSERT INTO login_attempts (username, ip_address, success) VALUES (:u, :ip, :s)'
         );
@@ -105,6 +125,9 @@ final class Auth
     public static function attempt(string $username, string $password, bool $remember = false): bool
     {
         if (self::isRateLimited($username)) {
+            // Tetap dihitung Fail2ban: bot yang terus mencoba selama terkunci
+            // akhirnya diblokir di firewall/Nginx.
+            self::logAuthFailure();
             flash('error', 'Terlalu banyak percobaan login gagal. Coba lagi dalam beberapa menit.');
             return false;
         }

@@ -55,8 +55,12 @@ admin pertama ditampilkan **satu kali** — catat segera (lihat
     `tunnel` dipilih — Cloudflare menangani TLS di edge).
 11. **Cloudflare Tunnel**: opsional (mode tunnel/hybrid), token diminta
     interaktif. Lihat [Cloudflare Tunnel](Cloudflare-Tunnel.md).
-12. **Finalisasi Service**: restart `nginx`, `mariadb`,
-    `php${PHP_DEFAULT_VERSION}-fpm`.
+12. **Finalisasi Service**: pasang Fail2ban (default ya; jail SSH, login
+    panel, WordPress, residivis - lihat
+    [Fitur Panel § Firewall & Fail2ban](Fitur-Panel.md#firewall--fail2ban-security-admin)),
+    lalu restart `nginx`, `mariadb`, `php${PHP_DEFAULT_VERSION}-fpm`. UFW
+    (tahap 3) membuka port SSH yang benar-benar dipakai `sshd` (bukan hanya
+    22) + 80/443.
 13. **Ringkasan akhir**: URL panel, username, password (ditampilkan sekali),
     daftar versi PHP/Node.js aktif, lokasi log instalasi.
 
