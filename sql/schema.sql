@@ -15,12 +15,28 @@ CREATE TABLE IF NOT EXISTS panel_users (
     username        VARCHAR(64) NOT NULL UNIQUE,
     email           VARCHAR(190) NOT NULL UNIQUE,
     password_hash   VARCHAR(255) NOT NULL,
+    totp_secret_enc VARCHAR(255) NULL DEFAULT NULL,
+    totp_enabled_at DATETIME NULL DEFAULT NULL,
+    totp_last_step  BIGINT UNSIGNED NULL DEFAULT NULL,
     role            ENUM('admin','operator','developer','viewer') NOT NULL DEFAULT 'viewer',
     is_active       TINYINT(1) NOT NULL DEFAULT 1,
     last_login_at   DATETIME NULL,
     last_login_ip   VARCHAR(45) NULL,
     created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ------------------------------------------------------------------
+-- panel_user_backup_codes - kode cadangan 2FA sekali pakai (HMAC-SHA256)
+-- ------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS panel_user_backup_codes (
+    id          INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id     INT UNSIGNED NOT NULL,
+    code_hash   CHAR(64) NOT NULL,
+    used_at     DATETIME NULL DEFAULT NULL,
+    created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uq_backup_code (user_id, code_hash),
+    CONSTRAINT fk_backup_code_user FOREIGN KEY (user_id) REFERENCES panel_users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ------------------------------------------------------------------

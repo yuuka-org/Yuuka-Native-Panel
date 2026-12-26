@@ -17,12 +17,25 @@ Administrator/operator panel (RBAC).
 | `username` | VARCHAR(64) UNIQUE | |
 | `email` | VARCHAR(190) UNIQUE | |
 | `password_hash` | VARCHAR(255) | `password_hash($pw, PASSWORD_BCRYPT)` — selalu diawali `$2y$` |
+| `totp_secret_enc` | VARCHAR(255) NULL | Secret 2FA (base32) terenkripsi AES-256-GCM dengan `APP_KEY` — `NULL` = 2FA tidak aktif |
+| `totp_enabled_at` | DATETIME NULL | Kapan 2FA diaktifkan; `NULL` = tidak aktif |
+| `totp_last_step` | BIGINT UNSIGNED NULL | Time-step 30 detik terakhir yang dipakai — kode dari step yang sama/lebih lama ditolak (anti-replay) |
 | `role` | ENUM admin/operator/developer/viewer | default `viewer` |
 | `is_active` | TINYINT(1) | default 1 |
 | `last_login_at`, `last_login_ip` | | |
 
 Lihat [Pemulihan Akun Admin](Pemulihan-Akun-Admin.md) untuk cara reset
 manual lewat tabel ini.
+
+## `panel_user_backup_codes`
+
+Kode cadangan 2FA sekali pakai (10 per user, dibuat ulang lewat Pengaturan).
+
+| Kolom | Keterangan |
+|---|---|
+| `user_id` | FK `panel_users`, `ON DELETE CASCADE` |
+| `code_hash` | HMAC-SHA256 kode (kunci turunan `APP_KEY`) — kode aslinya tidak pernah disimpan |
+| `used_at` | Diisi saat kode dipakai login (ditandai atomik, tidak bisa dipakai dua kali) |
 
 ## `login_attempts`
 
@@ -285,6 +298,7 @@ Migrate saat impor, menolak kunci di luar daftar ini).
 | `php_installed_versions`, `php_default_version` | Ditulis oleh installer/`update.sh`, bukan lewat UI |
 | `panel_login_title`, `panel_login_logo` | Kustomisasi halaman login (Pengaturan > Page) |
 | `panel_ui_style` | Gaya tampilan panel (Pengaturan > Page): `graphite` (default, juga dipakai bila kosong/tidak dikenal) atau `classic` |
+| `two_factor_required` | Kebijakan wajib 2FA: kosong (tidak), `admin` (role admin saja), `all` (semua user) |
 | `session_idle_timeout`, `session_lifetime` | Override `.env` (`SESSION_IDLE_TIMEOUT`/`SESSION_LIFETIME`) lewat Pengaturan > Umum — kalau kosong/0, fallback ke nilai `.env` |
 | `session_refresh_days` | Override `.env` `SESSION_REFRESH_DAYS` (masa berlaku refresh token, hari; `0` = mati) |
 | `alarm_webhook_url`, `alarm_last_notified_at` | Notifikasi webhook Dashboard |

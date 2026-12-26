@@ -2,12 +2,19 @@
 
 [← Kembali ke Home](Home.md)
 
-Tidak ada tool CLI bawaan untuk reset password (`grep` seluruh repo untuk
-`reset`/`seed_admin` tidak menemukan apa pun) — akun admin pertama hanya
-dibuat sekali saat instalasi (`module_panel_create_admin()` di
-`modules/panel.sh`, dijaga pengecekan `COUNT(*) FROM panel_users`, tidak
-bisa dipicu ulang lewat installer). Kalau lupa username/password, cara
-paling aman adalah langsung lewat database di server — root MariaDB bisa
+**Cara tercepat (SSH, root):**
+
+| Masalah | Perintah |
+|---|---|
+| Lupa password | `yp reset-password` |
+| Lupa username | `yp reset-username` |
+| HP authenticator hilang **dan** kode cadangan 2FA habis/hilang | `yp reset-2fa` |
+| Lupa path Security Entrance | `yp security-entrance` |
+
+Ketiga perintah reset menampilkan daftar user lalu meminta username. Akun
+admin pertama hanya dibuat sekali saat instalasi
+(`module_panel_create_admin()` di `modules/panel.sh`). Langkah manual di
+bawah ini adalah cara yang sama lewat database langsung — root MariaDB bisa
 akses tanpa password lewat `unix_socket` secara lokal.
 
 > Prosedur ini persis meniru apa yang dilakukan `module_panel_create_admin`
@@ -74,6 +81,26 @@ mysql -u root <nama_database> -e "DELETE FROM login_attempts WHERE username='<us
 
 Setelah langkah 4 selesai, langsung bisa login — tidak perlu restart PHP-FPM
 atau apa pun, panel membaca ulang dari database di setiap request.
+
+## Kehilangan Akses 2FA
+
+Selama masih punya kode cadangan, masukkan salah satunya di kolom kode
+login (format `XXXXX-XXXXX`), lalu buat kode cadangan baru di Pengaturan.
+Kalau HP dan kode cadangan sama-sama hilang:
+
+- Admin lain yang masih bisa login: **Manajemen User** → ikon perisai
+  (Reset 2FA) di baris user itu.
+- Lewat SSH: `yp reset-2fa`, atau manual:
+
+```bash
+mysql -u root <nama_database> <<'SQL'
+UPDATE panel_users SET totp_secret_enc=NULL, totp_enabled_at=NULL, totp_last_step=NULL WHERE username='<username>';
+DELETE FROM panel_user_backup_codes WHERE user_id=(SELECT id FROM panel_users WHERE username='<username>');
+SQL
+```
+
+Setelah itu login dengan password saja (kalau 2FA diwajibkan, panel langsung
+meminta setup ulang).
 
 ## Kalau Tidak Ada Akun Admin Sama Sekali
 

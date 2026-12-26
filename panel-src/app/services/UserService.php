@@ -14,7 +14,7 @@ final class UserService
     public static function listUsers(): array
     {
         return Database::app()->query(
-            'SELECT id, username, email, role, is_active, last_login_at, last_login_ip, created_at FROM panel_users ORDER BY username'
+            'SELECT id, username, email, role, is_active, totp_enabled_at IS NOT NULL AS totp_enabled, last_login_at, last_login_ip, created_at FROM panel_users ORDER BY username'
         )->fetchAll();
     }
 
@@ -81,6 +81,21 @@ final class UserService
         // kecuali browser yang sedang dipakai user itu sendiri untuk mengganti.
         RefreshTokenService::revokeAllForUser($userId, $actingUserId === $userId ? RefreshTokenService::currentSelector() : null);
         ActivityLog::record($actingUserId, 'user.password_change', "Password user #{$userId} diubah");
+    }
+
+    /**
+     * Admin mereset 2FA user lain (HP hilang + kode cadangan habis). User itu
+     * login hanya dengan password lagi - dan, kalau 2FA diwajibkan, langsung
+     * diminta setup ulang. Semua perangkat yang diingat ikut dicabut.
+     */
+    public static function resetTwoFactor(int $userId, ?int $actingUserId): void
+    {
+        if ($userId === $actingUserId) {
+            throw new InvalidArgumentException('Untuk akun sendiri, matikan 2FA lewat halaman Pengaturan');
+        }
+        TotpService::disable($userId);
+        RefreshTokenService::revokeAllForUser($userId);
+        ActivityLog::record($actingUserId, 'user.2fa_reset', "2FA user #{$userId} direset oleh admin");
     }
 
     public static function delete(int $userId, ?int $actingUserId): void

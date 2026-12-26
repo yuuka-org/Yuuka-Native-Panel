@@ -68,6 +68,12 @@ return [
         'submit' => 'Login',
         'error_required' => 'Username and password are required.',
         'remember' => 'Remember this device ({days} days)',
+        '2fa_title' => 'Two-Step Verification',
+        '2fa_hint' => 'Enter the 6-digit code from your authenticator app for {user}.',
+        '2fa_code' => 'Authentication code',
+        '2fa_backup_hint' => "Can't open the app? Enter one of your backup codes (format XXXXX-XXXXX).",
+        '2fa_submit' => 'Verify',
+        '2fa_cancel' => 'Cancel, back to login',
     ],
     'footer' => [
         'brand' => 'Yuuka Server Panel',

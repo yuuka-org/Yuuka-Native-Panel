@@ -1146,6 +1146,10 @@ Lihat halaman khusus: [Cloudflare Tunnel](Cloudflare-Tunnel.md).
 - `changeRole($userId, $role, $actingUserId)`, `setActive($userId, $active,
   $actingUserId)` (nonaktifkan tanpa hapus), `changePassword(...)`,
   `delete($userId, $actingUserId)`.
+- `resetTwoFactor($userId, $actingUserId)` — kolom **2FA** di tabel user +
+  tombol reset (ikon perisai) untuk user lain yang kehilangan HP dan kode
+  cadangannya. Mencabut semua perangkat yang diingat milik user itu. Akun
+  sendiri tidak bisa direset dari sini (pakai Pengaturan).
 
 Semua aksi di atas dicatat ke `activity_log`. Untuk skenario "lupa
 password saat tidak bisa login sama sekali", lihat
@@ -1200,6 +1204,37 @@ user nonaktif/role berubah langsung berlaku):
   dibuang) tidak pernah meregenerasi id/memutar token.
 - `session.gc_maxlifetime` dipaksa 8 hari: GC PHP tidak lagi menghapus file
   sesi setelah 24 menit (default php.ini) sebelum batas yang diatur panel.
+
+### Autentikasi Dua Faktor (2FA)
+
+Kartu **Autentikasi Dua Faktor (2FA)** di Pengaturan > Umum, untuk setiap
+user (bukan hanya admin). `TotpService` + `Auth::completeTwoFactor()`.
+
+1. **Aktifkan 2FA** → QR code + kunci manual (secret disimpan di sesi 15
+   menit, belum ke database). Scan dengan aplikasi authenticator.
+2. Masukkan kode 6 digit + password saat ini → 2FA aktif, **10 kode
+   cadangan** (format `XXXXX-XXXXX`) tampil **sekali** dengan tombol Salin /
+   Unduh .txt. Perangkat lain yang "diingat" dicabut (harus login ulang
+   dengan kode).
+3. Login berikutnya: setelah password benar, halaman login meminta kode.
+   Kolom yang sama menerima kode cadangan (huruf besar/kecil, dengan atau
+   tanpa `-`). Login dengan kode cadangan menampilkan sisa kode.
+4. **Buat Ulang** kode cadangan (password) membatalkan semua kode lama.
+   **Matikan** butuh password + kode 2FA/kode cadangan.
+
+Admin (`settings.manage`) bisa memilih **Wajibkan 2FA untuk**: tidak / role
+admin saja / semua user. User yang wajib tapi belum setup tetap bisa login
+dengan password, lalu dikunci di halaman Pengaturan sampai 2FA aktif
+(halaman lain di-redirect, AJAX mendapat `403 two_factor_required`, terminal
+ditolak); tombol Matikan disembunyikan untuk mereka.
+
+Dengan "Ingat perangkat ini", kode hanya diminta saat login penuh —
+pemulihan sesi dari refresh token tidak meminta kode lagi (perangkat itu
+sudah lolos 2FA saat token dibuat).
+
+Kehilangan HP dan kode cadangan: admin lain reset di **Manajemen User**,
+atau lewat SSH `yp reset-2fa`. `yp repair panel --reset-env` (APP_KEY baru)
+otomatis mematikan 2FA semua user, karena secret lama tidak bisa dibaca lagi.
 
 ### Tampilan panel (Pengaturan > Page)
 

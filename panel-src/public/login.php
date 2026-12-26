@@ -16,19 +16,36 @@ if (Auth::check()) {
     redirect($redirectTo !== '' ? $redirectTo : '/dashboard');
 }
 
+$loginQuery = $redirectTo !== '' ? '?redirect=' . urlencode($redirectTo) : '';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['two_factor_step'])) {
+    // Langkah 2: kode authenticator / kode cadangan (password sudah benar).
+    Csrf::validateRequest();
+    if (isset($_POST['cancel'])) {
+        Auth::cancelTwoFactor();
+    } elseif (Auth::completeTwoFactor((string) ($_POST['code'] ?? ''))) {
+        redirect($redirectTo !== '' ? $redirectTo : '/dashboard');
+    }
+    redirect('/login' . $loginQuery);
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     Csrf::validateRequest();
+    Auth::cancelTwoFactor();
 
     $username = trim((string) ($_POST['username'] ?? ''));
     $password = (string) ($_POST['password'] ?? '');
 
     if ($username === '' || $password === '') {
         flash('error', t('login.error_required'));
-    } elseif (Auth::attempt($username, $password, RefreshTokenService::enabled() && isset($_POST['remember']))) {
+    } elseif (Auth::attempt($username, $password, RefreshTokenService::enabled() && isset($_POST['remember']))
+        && !Auth::twoFactorPending()) {
         redirect($redirectTo !== '' ? $redirectTo : '/dashboard');
     }
-    redirect('/login' . ($redirectTo !== '' ? '?redirect=' . urlencode($redirectTo) : ''));
+    redirect('/login' . $loginQuery);
 }
+
+$twoFactorStep = Auth::twoFactorPending();
 
 $loginTitle = SettingsService::get('panel_login_title', 'Yuuka Server Panel');
 $loginLogo = SettingsService::get('panel_login_logo');
@@ -75,6 +92,28 @@ $loginFormAction = $securityEntrancePath !== '' ? '/' . $securityEntrancePath : 
       <p class="text-muted small"><?= e(t('login.subtitle')) ?></p>
     </div>
     <?php include __DIR__ . '/partials/flash.php'; ?>
+    <?php if ($twoFactorStep): ?>
+    <form method="post" action="<?= e($loginFormAction) ?>" autocomplete="off">
+      <?= Csrf::field() ?>
+      <input type="hidden" name="two_factor_step" value="1">
+      <?php if ($redirectTo !== ''): ?>
+      <input type="hidden" name="redirect" value="<?= e($redirectTo) ?>">
+      <?php endif; ?>
+      <div class="text-center mb-3">
+        <i class="bi bi-shield-lock fs-3 text-primary" aria-hidden="true"></i>
+        <div class="fw-semibold mt-1"><?= e(t('login.2fa_title')) ?></div>
+        <div class="text-muted small"><?= e(t('login.2fa_hint', ['user' => Auth::twoFactorPendingUsername()])) ?></div>
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="loginCode"><?= e(t('login.2fa_code')) ?></label>
+        <input type="text" name="code" id="loginCode" class="form-control form-control-lg text-center font-monospace" required autofocus
+               inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="123456" spellcheck="false" autocapitalize="characters">
+        <div class="form-text"><?= e(t('login.2fa_backup_hint')) ?></div>
+      </div>
+      <button type="submit" class="btn btn-primary w-100"><?= e(t('login.2fa_submit')) ?></button>
+      <button type="submit" name="cancel" value="1" formnovalidate class="btn btn-link w-100 text-muted mt-1"><?= e(t('login.2fa_cancel')) ?></button>
+    </form>
+    <?php else: ?>
     <form method="post" action="<?= e($loginFormAction) ?>">
       <?= Csrf::field() ?>
       <?php if ($redirectTo !== ''): ?>
@@ -96,6 +135,7 @@ $loginFormAction = $securityEntrancePath !== '' ? '/' . $securityEntrancePath : 
       <?php endif; ?>
       <button type="submit" class="btn btn-primary w-100"><?= e(t('login.submit')) ?></button>
     </form>
+    <?php endif; ?>
     <div class="text-center mt-3">
       <?php foreach (PanelLocale::AVAILABLE as $loc): ?>
       <form method="post" action="/set_locale" class="d-inline">

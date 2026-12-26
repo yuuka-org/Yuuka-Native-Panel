@@ -88,6 +88,7 @@ Pemakaian: yp <aksi> <target> [args...]
   yp start|stop|restart|status service <nama>
   yp reset-password
   yp reset-username
+  yp reset-2fa
   yp change-port panel <port>
   yp security-entrance [<path>|off]
   yp basicauth [off]
@@ -265,6 +266,35 @@ cmd_reset_username() {
 
     mysql_root -e "UPDATE ${PANEL_DB_NAME}.panel_users SET username='${newescaped}' WHERE username='${escaped}';"
     log_ok "Username '${username}' berhasil diganti menjadi '${newusername}'."
+}
+
+# Matikan 2FA user (HP hilang + kode cadangan habis). Juga mencabut semua
+# perangkat yang "diingat" milik user itu. Kalau kebijakan "Wajibkan 2FA"
+# aktif, user langsung diminta setup ulang setelah login dengan password.
+cmd_reset_2fa() {
+    log_step "Reset 2FA Panel User"
+    echo ""
+    printf "%-4s %-20s %-10s %-6s\n" "ID" "Username" "Role" "2FA"
+    mysql_root -N -e "SELECT id, username, role, totp_enabled_at IS NOT NULL FROM ${PANEL_DB_NAME}.panel_users ORDER BY id;" \
+        | while IFS=$'\t' read -r id username role tfa; do
+            printf "%-4s %-20s %-10s %-6s\n" "$id" "$username" "$role" "$([[ "$tfa" == "1" ]] && echo aktif || echo -)"
+        done
+    echo ""
+    local username
+    read -r -p "Masukkan username yang 2FA-nya mau direset: " username
+    [[ -n "$username" ]] || { log_warn "Dibatalkan"; return 1; }
+
+    local escaped id
+    escaped=$(mysql_escape "$username")
+    id=$(mysql_root -N -e "SELECT id FROM ${PANEL_DB_NAME}.panel_users WHERE username='${escaped}' AND totp_enabled_at IS NOT NULL;")
+    [[ "$id" =~ ^[0-9]+$ ]] || { log_warn "Username tidak ditemukan atau 2FA-nya tidak aktif: $username"; return 1; }
+
+    mysql_root "${PANEL_DB_NAME}" -e "
+        UPDATE panel_users SET totp_secret_enc=NULL, totp_enabled_at=NULL, totp_last_step=NULL WHERE id=${id};
+        DELETE FROM panel_user_backup_codes WHERE user_id=${id};
+        UPDATE panel_refresh_tokens SET revoked_at=NOW() WHERE user_id=${id} AND revoked_at IS NULL;
+        INSERT INTO activity_log (user_id, action, description, ip_address) VALUES (NULL, 'user.2fa_reset', '2FA user #${id} direset lewat yp reset-2fa (SSH)', '127.0.0.1');"
+    log_ok "2FA untuk '${username}' dimatikan. Login dengan password, lalu aktifkan lagi di Pengaturan."
 }
 
 # ---------------------------------------------------------------------------
@@ -463,6 +493,7 @@ cmd_basicauth() {
 cmd_repair_reset_env() {
     log_warn "Regenerasi .env akan membuat APP_KEY baru."
     log_warn "Environment variable Node.js yang sudah terenkripsi dengan APP_KEY LAMA tidak akan bisa dibaca lagi - perlu di-set ulang manual lewat menu Environment tiap app."
+    log_warn "2FA semua user panel ikut dimatikan (secret 2FA terenkripsi dengan APP_KEY lama) - aktifkan lagi di Pengaturan setelah login."
     confirm "Lanjutkan regenerasi .env?" "N" || { log_info "Dibatalkan"; return 1; }
 
     local vhost domain
@@ -518,6 +549,12 @@ APP_INSTALLER_MAX_DOWNLOAD_MB=200
 EOF
     chown panel:panel "$PANEL_ENV"
     chmod 600 "$PANEL_ENV"
+
+    # Secret 2FA & hash kode cadangan dikunci APP_KEY lama: tanpa reset ini
+    # semua user ber-2FA terkunci di luar panel.
+    if mysql_root "${PANEL_DB_NAME}" -e "UPDATE panel_users SET totp_secret_enc=NULL, totp_enabled_at=NULL, totp_last_step=NULL WHERE totp_enabled_at IS NOT NULL; DELETE FROM panel_user_backup_codes;" 2>/dev/null; then
+        log_ok "2FA semua user direset (APP_KEY baru)"
+    fi
 
     # APP_URL/SESSION_SECURE_COOKIE above start HTTP/off unconditionally
     # (same reasoning as module_panel_write_env() in modules/panel.sh) -
@@ -1001,6 +1038,7 @@ case "$ACTION" in
         ;;
     reset-password) cmd_reset_password ;;
     reset-username) cmd_reset_username ;;
+    reset-2fa) cmd_reset_2fa ;;
     change-port)
         [[ "$TARGET" == "panel" ]] || { usage; exit 2; }
         cmd_change_port_panel "${3:-}"

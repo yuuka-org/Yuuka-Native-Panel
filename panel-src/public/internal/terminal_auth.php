@@ -19,6 +19,11 @@ if (!Auth::check()) {
     http_response_code(401);
     exit;
 }
+// "Wajibkan 2FA" aktif tapi user ini belum setup: terminal juga ditutup.
+if (Auth::needsTwoFactorEnrollment()) {
+    http_response_code(403);
+    exit;
+}
 
 $user = Auth::user();
 if (!Rbac::can($user['role'] ?? '', 'terminal.access')) {

@@ -5,6 +5,21 @@ Auth::requireLogin();
 
 $user = Auth::user();
 
+/** Konfirmasi password akun yang sedang login (untuk aksi 2FA). */
+function settings_check_own_password(int $userId, string $password): void
+{
+    $stmt = Database::app()->prepare('SELECT password_hash FROM panel_users WHERE id = :id');
+    $stmt->execute(['id' => $userId]);
+    $hash = $stmt->fetchColumn();
+    if (!$hash || $password === '' || !password_verify($password, (string) $hash)) {
+        ActivityLog::record($userId, 'user.2fa_password_failed', 'Konfirmasi password untuk aksi 2FA salah');
+        throw new InvalidArgumentException('Password saat ini salah');
+    }
+}
+
+/** Secret setup 2FA berlaku 15 menit sejak tombol "Aktifkan 2FA" diklik. */
+const SETTINGS_TOTP_SETUP_TTL = 900;
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     Csrf::validateRequest();
     $action = $_POST['action'] ?? '';
@@ -45,6 +60,67 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             UserService::changePassword($user['id'], $new, $user['id']);
             flash('success', 'Password berhasil diubah.');
+        } elseif ($action === 'totp_begin') {
+            if (TotpService::isEnabled($user['id'])) {
+                throw new InvalidArgumentException('2FA sudah aktif');
+            }
+            $_SESSION['totp_setup'] = ['secret' => TotpService::generateSecret(), 'at' => time()];
+            redirect('/settings#two-factor');
+        } elseif ($action === 'totp_cancel') {
+            unset($_SESSION['totp_setup']);
+            redirect('/settings#two-factor');
+        } elseif ($action === 'totp_enable') {
+            $setup = $_SESSION['totp_setup'] ?? null;
+            if (!is_array($setup) || (time() - (int) $setup['at']) > SETTINGS_TOTP_SETUP_TTL) {
+                unset($_SESSION['totp_setup']);
+                throw new InvalidArgumentException('Sesi setup 2FA kedaluwarsa, klik "Aktifkan 2FA" lagi');
+            }
+            settings_check_own_password($user['id'], (string) ($_POST['current_password'] ?? ''));
+            $usedStep = TotpService::verifySetupCode((string) $setup['secret'], (string) ($_POST['code'] ?? ''));
+            if ($usedStep === null) {
+                flash('error', 'Kode dari aplikasi authenticator salah. Pastikan jam HP sudah otomatis (sinkron), lalu coba kode berikutnya.');
+                redirect('/settings#two-factor');
+            }
+            $_SESSION['totp_new_codes'] = TotpService::enable($user['id'], (string) $setup['secret'], $usedStep);
+            unset($_SESSION['totp_setup']);
+            Auth::refreshTwoFactorFlag();
+            // Perangkat lain yang "diingat" dibuat sebelum 2FA - wajib login ulang (dengan kode).
+            $revoked = RefreshTokenService::revokeAllForUser($user['id'], RefreshTokenService::currentSelector());
+            ActivityLog::record($user['id'], 'user.2fa_enable', "2FA diaktifkan ({$revoked} perangkat lain dicabut)");
+            flash('success', '2FA aktif. Simpan kode cadangan di bawah sekarang - kode ini hanya ditampilkan sekali.');
+            redirect('/settings#two-factor');
+        } elseif ($action === 'totp_regen_codes') {
+            if (!TotpService::isEnabled($user['id'])) {
+                throw new InvalidArgumentException('2FA belum aktif');
+            }
+            settings_check_own_password($user['id'], (string) ($_POST['current_password'] ?? ''));
+            $_SESSION['totp_new_codes'] = TotpService::regenerateBackupCodes($user['id']);
+            ActivityLog::record($user['id'], 'user.2fa_backup_regen', 'Kode cadangan 2FA dibuat ulang');
+            flash('success', 'Kode cadangan baru dibuat. Kode lama tidak berlaku lagi.');
+            redirect('/settings#two-factor');
+        } elseif ($action === 'totp_disable') {
+            if (Auth::twoFactorRequiredFor($user['role'])) {
+                throw new InvalidArgumentException('2FA diwajibkan administrator untuk role Anda, tidak bisa dimatikan');
+            }
+            settings_check_own_password($user['id'], (string) ($_POST['current_password'] ?? ''));
+            if (TotpService::verifyForUser($user['id'], (string) ($_POST['code'] ?? '')) === null) {
+                throw new InvalidArgumentException('Kode 2FA / kode cadangan salah');
+            }
+            TotpService::disable($user['id']);
+            Auth::refreshTwoFactorFlag();
+            ActivityLog::record($user['id'], 'user.2fa_disable', '2FA dimatikan');
+            flash('success', '2FA dimatikan untuk akun Anda.');
+            redirect('/settings#two-factor');
+        } elseif ($action === 'update_two_factor_policy') {
+            Rbac::require('settings.manage');
+            $policy = (string) ($_POST['two_factor_required'] ?? '');
+            if (!in_array($policy, ['', 'admin', 'all'], true)) {
+                throw new InvalidArgumentException('Pilihan kebijakan 2FA tidak valid');
+            }
+            SettingsService::set('two_factor_required', $policy);
+            ActivityLog::record($user['id'], 'settings.2fa_policy', 'Kebijakan wajib 2FA: ' . ($policy === '' ? 'tidak' : $policy));
+            flash('success', 'Kebijakan 2FA disimpan.');
+            redirect('/settings#two-factor');
         } elseif ($action === 'update_session') {
             Rbac::require('settings.manage');
             $idle = (int) ($_POST['session_idle_timeout'] ?? 0);
@@ -160,6 +236,21 @@ $panelUrl = Config::get('APP_URL', '');
 $panelDomain = preg_replace('#^https?://#', '', $panelUrl) ?: ($_SERVER['HTTP_HOST'] ?? '');
 $activeSettingsTab = 'general';
 
+$totpEnabled = TotpService::isEnabled($user['id']);
+$totpSetup = $_SESSION['totp_setup'] ?? null;
+if (is_array($totpSetup) && (time() - (int) $totpSetup['at']) > SETTINGS_TOTP_SETUP_TTL) {
+    unset($_SESSION['totp_setup']);
+    $totpSetup = null;
+}
+$totpSetupSecret = (!$totpEnabled && is_array($totpSetup)) ? (string) $totpSetup['secret'] : '';
+$totpSetupUri = $totpSetupSecret !== '' ? TotpService::provisioningUri($totpSetupSecret, $user['username']) : '';
+// Kode cadangan baru hanya ditampilkan sekali (lalu dibuang dari sesi).
+$totpNewCodes = $_SESSION['totp_new_codes'] ?? [];
+unset($_SESSION['totp_new_codes']);
+$totpBackupLeft = $totpEnabled ? TotpService::remainingBackupCodes($user['id']) : 0;
+$twoFactorPolicy = SettingsService::get('two_factor_required');
+$twoFactorRequiredForMe = Auth::twoFactorRequiredFor($user['role']);
+
 $pageTitle = 'Pengaturan';
 include __DIR__ . '/partials/header.php';
 include __DIR__ . '/partials/settings_nav.php';
@@ -226,6 +317,114 @@ include __DIR__ . '/partials/settings_nav.php';
           </div>
           <button class="btn btn-primary">Ubah Password</button>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-md-6" id="two-factor">
+    <div class="card stat-card h-100<?= Auth::needsTwoFactorEnrollment() ? ' border-warning' : '' ?>">
+      <div class="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-shield-lock me-1"></i>Autentikasi Dua Faktor (2FA)</span>
+        <?= $totpEnabled ? '<span class="badge text-bg-success">Aktif</span>' : '<span class="badge text-bg-secondary">Tidak aktif</span>' ?>
+      </div>
+      <div class="card-body">
+        <?php if ($totpNewCodes !== []): ?>
+        <div class="alert alert-warning small">
+          <div class="fw-semibold mb-1">Kode cadangan (sekali pakai) - simpan sekarang!</div>
+          Pakai salah satu kode ini untuk login kalau HP/aplikasi authenticator hilang. Halaman ini tidak akan menampilkannya lagi.
+        </div>
+        <pre class="bg-body-tertiary border rounded p-2 font-monospace text-center mb-2" id="totpBackupCodes"><?= e(implode("\n", $totpNewCodes)) ?></pre>
+        <div class="d-flex gap-2 mb-3">
+          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="totpCopyCodes()"><i class="bi bi-clipboard me-1"></i>Salin</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" onclick="totpDownloadCodes()"><i class="bi bi-download me-1"></i>Unduh .txt</button>
+        </div>
+        <?php endif; ?>
+
+        <?php if ($totpEnabled): ?>
+          <p class="small mb-2">Login akun <strong><?= e($user['username']) ?></strong> meminta kode dari aplikasi authenticator setelah password.</p>
+          <p class="small text-muted">Sisa kode cadangan: <strong class="<?= $totpBackupLeft <= 3 ? 'text-danger' : '' ?>"><?= $totpBackupLeft ?></strong> dari 10.</p>
+          <form method="post" class="mb-3">
+            <?= Csrf::field() ?>
+            <input type="hidden" name="action" value="totp_regen_codes">
+            <label class="form-label small mb-1">Buat ulang kode cadangan</label>
+            <div class="input-group input-group-sm">
+              <input type="password" name="current_password" class="form-control" placeholder="Password saat ini" required autocomplete="current-password">
+              <button class="btn btn-outline-primary">Buat Ulang</button>
+            </div>
+          </form>
+          <?php if ($twoFactorRequiredForMe): ?>
+          <div class="small text-muted"><i class="bi bi-lock me-1"></i>2FA diwajibkan administrator untuk role Anda, tidak bisa dimatikan.</div>
+          <?php else: ?>
+          <form method="post" data-confirm="Matikan 2FA? Login hanya akan memakai password.">
+            <?= Csrf::field() ?>
+            <input type="hidden" name="action" value="totp_disable">
+            <label class="form-label small mb-1">Matikan 2FA</label>
+            <div class="input-group input-group-sm">
+              <input type="password" name="current_password" class="form-control" placeholder="Password" required autocomplete="current-password">
+              <input type="text" name="code" class="form-control font-monospace" placeholder="Kode 2FA" required inputmode="numeric" autocomplete="one-time-code" maxlength="16">
+              <button class="btn btn-outline-danger">Matikan</button>
+            </div>
+          </form>
+          <?php endif; ?>
+        <?php elseif ($totpSetupSecret !== ''): ?>
+          <ol class="small ps-3 mb-2">
+            <li>Buka aplikasi authenticator (Google Authenticator, Authy, Microsoft Authenticator, Aegis, 1Password, Bitwarden) lalu scan QR ini.</li>
+            <li>Masukkan kode 6 digit yang muncul + password Anda untuk konfirmasi.</li>
+          </ol>
+          <div class="text-center mb-2">
+            <div id="totpQr" class="d-inline-block bg-white rounded border" style="width:200px;height:200px" data-uri="<?= e($totpSetupUri) ?>"></div>
+          </div>
+          <div class="small text-center mb-3">
+            <span class="text-muted">Tidak bisa scan? Masukkan kunci ini secara manual (tipe: berbasis waktu):</span><br>
+            <code class="user-select-all fs-6"><?= e(trim(chunk_split($totpSetupSecret, 4, ' '))) ?></code>
+          </div>
+          <form method="post" autocomplete="off">
+            <?= Csrf::field() ?>
+            <input type="hidden" name="action" value="totp_enable">
+            <div class="row g-2 mb-2">
+              <div class="col-6">
+                <input type="text" name="code" class="form-control font-monospace text-center" placeholder="Kode 6 digit" required inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code">
+              </div>
+              <div class="col-6">
+                <input type="password" name="current_password" class="form-control" placeholder="Password saat ini" required autocomplete="current-password">
+              </div>
+            </div>
+            <button class="btn btn-primary">Verifikasi &amp; Aktifkan</button>
+          </form>
+          <form method="post" class="mt-2">
+            <?= Csrf::field() ?>
+            <input type="hidden" name="action" value="totp_cancel">
+            <button class="btn btn-sm btn-link text-muted px-0">Batal</button>
+          </form>
+        <?php else: ?>
+          <?php if (Auth::needsTwoFactorEnrollment()): ?>
+          <div class="alert alert-warning small">Administrator mewajibkan 2FA untuk role Anda. Aktifkan sekarang untuk bisa memakai panel.</div>
+          <?php endif; ?>
+          <p class="small">Lapisan keamanan kedua: walaupun password Anda bocor, login tetap butuh kode 6 digit yang berganti tiap 30 detik di HP Anda.</p>
+          <form method="post">
+            <?= Csrf::field() ?>
+            <input type="hidden" name="action" value="totp_begin">
+            <button class="btn btn-primary"><i class="bi bi-shield-plus me-1"></i>Aktifkan 2FA</button>
+          </form>
+        <?php endif; ?>
+
+        <?php if (Rbac::can($user['role'], 'settings.manage')): ?>
+        <hr>
+        <form method="post">
+          <?= Csrf::field() ?>
+          <input type="hidden" name="action" value="update_two_factor_policy">
+          <label class="form-label small mb-1">Wajibkan 2FA untuk</label>
+          <div class="input-group input-group-sm">
+            <select name="two_factor_required" class="form-select">
+              <option value="" <?= $twoFactorPolicy === '' ? 'selected' : '' ?>>Tidak diwajibkan</option>
+              <option value="admin" <?= $twoFactorPolicy === 'admin' ? 'selected' : '' ?>>Role admin saja</option>
+              <option value="all" <?= $twoFactorPolicy === 'all' ? 'selected' : '' ?>>Semua user panel</option>
+            </select>
+            <button class="btn btn-outline-primary">Simpan</button>
+          </div>
+          <div class="form-text">User yang wajib tapi belum setup hanya bisa membuka halaman Pengaturan sampai 2FA-nya aktif. Lupa HP &amp; kode cadangan? Admin lain bisa reset di Manajemen User, atau lewat SSH: <code>yp reset-2fa</code>.</div>
+        </form>
+        <?php endif; ?>
       </div>
     </div>
   </div>
@@ -406,6 +605,37 @@ include __DIR__ . '/partials/settings_nav.php';
   <?php endif; ?>
 </div>
 
+<?php if ($totpSetupUri !== ''): ?>
+<script src="<?= e(asset_url('/assets/vendor/qrcode-generator/qrcode.js')) ?>"></script>
+<script>
+(function () {
+  var box = document.getElementById('totpQr');
+  if (!box || typeof qrcode !== 'function') { return; }
+  var qr = qrcode(0, 'M');
+  qr.addData(box.getAttribute('data-uri'));
+  qr.make();
+  box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 16, scalable: true });
+  var svg = box.querySelector('svg');
+  if (svg) { svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%'); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', 'QR code 2FA'); }
+})();
+</script>
+<?php endif; ?>
+<?php if ($totpNewCodes !== []): ?>
+<script>
+function totpCodesText() {
+  return <?= json_encode('Kode cadangan 2FA - ' . $user['username'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?> + '\n' + document.getElementById('totpBackupCodes').textContent + '\n';
+}
+function totpCopyCodes() {
+  if (navigator.clipboard) { navigator.clipboard.writeText(totpCodesText()); }
+}
+function totpDownloadCodes() {
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([totpCodesText()], { type: 'text/plain' }));
+  a.download = 'kode-cadangan-2fa.txt';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+</script>
+<?php endif; ?>
 <script>
 function generateSecurityEntrancePath() {
   var chars = 'abcdefghijklmnopqrstuvwxyz0123456789';

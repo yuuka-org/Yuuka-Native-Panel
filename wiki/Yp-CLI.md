@@ -29,6 +29,7 @@ yp <aksi> <target> [args...]
 | `yp start\|stop\|restart\|status service <nama>` | Wrapper `systemctl`, dibatasi whitelist: `nginx`, `mariadb`, `cloudflared`, `php{7.4-8.4}-fpm` (sama seperti whitelist di [panel-exec.sh](Panel-Exec-Reference.md)) |
 | `yp reset-password` | Tampilkan daftar `panel_users`, pilih username, set password baru (generate otomatis atau input manual) — hash bcrypt otomatis |
 | `yp reset-username` | Sama, untuk ganti username (validasi keunikan) |
+| `yp reset-2fa` | Tampilkan user + status 2FA, pilih username → 2FA dimatikan, kode cadangan dihapus, semua perangkat yang diingat dicabut (tercatat di log aktivitas). Untuk user yang kehilangan HP authenticator **dan** kode cadangannya |
 | `yp change-port panel <port>` | Ubah `listen 80`/`listen [::]:80` di vhost panel ke port custom + `ufw allow` |
 | `yp repair panel [--reset-env]` | Re-apply permission `/opt/server-panel`, pastikan `www-data` di grup `panel`, regenerate pool PHP-FPM & vhost Nginx dari kode saat ini, restart service terkait |
 | `yp update` | `git pull` di `/opt/yuuka-installer` + redeploy `panel-src` ke `/opt/server-panel` (tanpa mengulang wizard) |

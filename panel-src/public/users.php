@@ -29,6 +29,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'password') {
             UserService::changePassword((int) $_POST['id'], (string) $_POST['password'], $user['id']);
             flash('success', 'Password user diperbarui.');
+        } elseif ($action === 'reset_2fa') {
+            UserService::resetTwoFactor((int) $_POST['id'], $user['id']);
+            flash('success', '2FA user direset - user itu login dengan password saja (atau diminta setup ulang kalau 2FA diwajibkan).');
         } elseif ($action === 'delete') {
             UserService::delete((int) $_POST['id'], $user['id']);
             flash('success', 'User dihapus.');
@@ -57,7 +60,7 @@ include __DIR__ . '/partials/header.php';
 <div class="card stat-card">
   <div class="card-body p-0">
     <table class="table table-hover mb-0 align-middle">
-      <thead class="table-light"><tr><th>Username</th><th>Email</th><th>Role</th><th>Login Terakhir</th><th>Status</th><th class="text-end">Aksi</th></tr></thead>
+      <thead class="table-light"><tr><th>Username</th><th>Email</th><th>Role</th><th>Login Terakhir</th><th>2FA</th><th>Status</th><th class="text-end">Aksi</th></tr></thead>
       <tbody>
       <?php foreach ($users as $u): ?>
         <tr>
@@ -74,6 +77,7 @@ include __DIR__ . '/partials/header.php';
             </form>
           </td>
           <td class="small text-muted"><?= e($u['last_login_at'] ?? 'belum pernah') ?></td>
+          <td><?= $u['totp_enabled'] ? '<span class="badge text-bg-success"><i class="bi bi-shield-check"></i> Aktif</span>' : '<span class="badge text-bg-light border">-</span>' ?></td>
           <td><?= $u['is_active'] ? '<span class="badge text-bg-success">Aktif</span>' : '<span class="badge text-bg-secondary">Nonaktif</span>' ?></td>
           <td class="text-end">
             <?php if ((int) $u['id'] !== $user['id']): ?>
@@ -84,6 +88,14 @@ include __DIR__ . '/partials/header.php';
               <input type="hidden" name="active" value="<?= $u['is_active'] ? '0' : '1' ?>">
               <button class="btn btn-sm btn-outline-secondary"><i class="bi <?= $u['is_active'] ? 'bi-pause-fill' : 'bi-play-fill' ?>"></i></button>
             </form>
+            <?php if ($u['totp_enabled']): ?>
+            <form method="post" class="d-inline" data-confirm="Reset 2FA user <?= e($u['username']) ?>? User itu bisa login hanya dengan password sampai setup 2FA lagi.">
+              <?= Csrf::field() ?>
+              <input type="hidden" name="action" value="reset_2fa">
+              <input type="hidden" name="id" value="<?= (int) $u['id'] ?>">
+              <button class="btn btn-sm btn-outline-warning" title="Reset 2FA"><i class="bi bi-shield-x"></i></button>
+            </form>
+            <?php endif; ?>
             <button class="btn btn-sm btn-outline-danger" data-bs-toggle="modal" data-bs-target="#delUser<?= (int) $u['id'] ?>"><i class="bi bi-trash"></i></button>
             <?php else: ?>
               <span class="text-muted small">Akun Anda</span>

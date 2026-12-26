@@ -8,6 +8,10 @@ final class Auth
     private const REGEN_INTERVAL_SECONDS = 300;
     /** How long a regenerated-away session id still forwards to its replacement. */
     private const REGEN_GRACE_SECONDS = 60;
+    /** Password benar, kode 2FA belum: berapa lama langkah kode boleh diisi. */
+    private const TWO_FACTOR_PENDING_SECONDS = 300;
+    /** Salah kode berapa kali sebelum harus mengulang dari password. */
+    private const TWO_FACTOR_MAX_TRIES = 5;
 
     /** @return array{id:int,username:string,email:string,role:string}|null */
     public static function user(): ?array
@@ -25,6 +29,7 @@ final class Auth
         if (!self::check()) {
             self::denyUnauthenticated(self::loginRedirectSuffix());
         }
+        self::enforceTwoFactorEnrollment();
     }
 
     /**
@@ -117,13 +122,120 @@ final class Auth
             return false;
         }
 
-        self::recordAttempt($username, true);
-
         // Regenerate the session id on every successful login to prevent
         // session fixation. Hard delete (not the grace variant) is right
         // here: the pre-login id was never authenticated, so nothing
         // in-flight can legitimately still need it.
         session_regenerate_id(true);
+
+        if (TotpService::isEnabled((int) $row['id'])) {
+            // Password benar tapi BELUM login: sesi hanya menyimpan "menunggu
+            // kode 2FA" (tanpa data user), Auth::check() tetap false sampai
+            // completeTwoFactor() menerima kode yang benar.
+            unset($_SESSION['user']);
+            $_SESSION['2fa_pending'] = [
+                'user_id' => (int) $row['id'],
+                'username' => (string) $row['username'],
+                'remember' => $remember,
+                'started_at' => time(),
+                'tries' => 0,
+            ];
+            ActivityLog::record((int) $row['id'], 'login_password_ok', 'Password benar, menunggu kode 2FA');
+            return true;
+        }
+
+        self::completeLogin($row, $remember, '');
+        return true;
+    }
+
+    /** Password sudah benar dan login menunggu kode 2FA? */
+    public static function twoFactorPending(): bool
+    {
+        $p = $_SESSION['2fa_pending'] ?? null;
+        if (!is_array($p)) {
+            return false;
+        }
+        if ((time() - (int) ($p['started_at'] ?? 0)) > self::TWO_FACTOR_PENDING_SECONDS) {
+            unset($_SESSION['2fa_pending']);
+            return false;
+        }
+        return true;
+    }
+
+    public static function twoFactorPendingUsername(): string
+    {
+        return (string) ($_SESSION['2fa_pending']['username'] ?? '');
+    }
+
+    public static function cancelTwoFactor(): void
+    {
+        unset($_SESSION['2fa_pending']);
+    }
+
+    /**
+     * Langkah kedua login: kode TOTP (6 digit) atau kode cadangan.
+     * Kegagalan dihitung ke login_attempts (rate limit yang sama dengan
+     * password) dan ke batas percobaan per login.
+     */
+    public static function completeTwoFactor(string $code): bool
+    {
+        if (!self::twoFactorPending()) {
+            flash('error', 'Langkah verifikasi 2FA sudah kedaluwarsa, silakan login ulang.');
+            return false;
+        }
+        $pending = $_SESSION['2fa_pending'];
+        $userId = (int) $pending['user_id'];
+        $username = (string) $pending['username'];
+
+        if (self::isRateLimited($username)) {
+            unset($_SESSION['2fa_pending']);
+            flash('error', 'Terlalu banyak percobaan login gagal. Coba lagi dalam beberapa menit.');
+            return false;
+        }
+
+        $method = TotpService::verifyForUser($userId, $code);
+        if ($method === null) {
+            self::recordAttempt($username, false);
+            ActivityLog::record($userId, 'login_2fa_failed', 'Kode 2FA salah');
+            $_SESSION['2fa_pending']['tries'] = (int) $pending['tries'] + 1;
+            if ($_SESSION['2fa_pending']['tries'] >= self::TWO_FACTOR_MAX_TRIES) {
+                unset($_SESSION['2fa_pending']);
+                flash('error', 'Kode 2FA salah terlalu sering, silakan login ulang.');
+            } else {
+                flash('error', 'Kode 2FA salah atau sudah dipakai.');
+            }
+            return false;
+        }
+
+        $stmt = Database::app()->prepare(
+            'SELECT id, username, email, role, is_active FROM panel_users WHERE id = :id LIMIT 1'
+        );
+        $stmt->execute(['id' => $userId]);
+        $row = $stmt->fetch();
+        unset($_SESSION['2fa_pending']);
+        if (!$row || !$row['is_active']) {
+            flash('error', 'Akun tidak aktif.');
+            return false;
+        }
+
+        session_regenerate_id(true);
+        self::completeLogin($row, (bool) $pending['remember'], $method);
+
+        if ($method === 'backup') {
+            $left = TotpService::remainingBackupCodes($userId);
+            flash('warning', "Login memakai kode cadangan. Sisa kode cadangan: {$left}."
+                . ($left <= 3 ? ' Buat kode cadangan baru di Pengaturan.' : ''));
+        }
+        return true;
+    }
+
+    /**
+     * @param array{id:int|string,username:string,email:string,role:string} $row
+     * @param ''|'totp'|'backup' $twoFactorMethod
+     */
+    private static function completeLogin(array $row, bool $remember, string $twoFactorMethod): void
+    {
+        self::recordAttempt((string) $row['username'], true);
 
         self::establishSession($row);
 
@@ -141,9 +253,12 @@ final class Auth
         );
         $update->execute(['ip' => self::clientIp(), 'id' => $row['id']]);
 
-        ActivityLog::record((int) $row['id'], 'login_success', 'Login berhasil' . ($remember ? ' (ingat perangkat)' : ''));
-
-        return true;
+        $via = match ($twoFactorMethod) {
+            'totp' => ' dengan 2FA',
+            'backup' => ' dengan kode cadangan 2FA',
+            default => '',
+        };
+        ActivityLog::record((int) $row['id'], 'login_success', 'Login berhasil' . $via . ($remember ? ' (ingat perangkat)' : ''));
     }
 
     /** @param array{id:int|string,username:string,email:string,role:string} $row */
@@ -160,6 +275,54 @@ final class Auth
         $_SESSION['login_started_at'] = $now;
         $_SESSION['last_regen'] = $now;
         $_SESSION['login_ip'] = self::clientIp();
+        $_SESSION['totp_enabled'] = TotpService::isEnabled((int) $row['id']);
+        unset($_SESSION['2fa_pending']);
+    }
+
+    /** Dipanggil setelah user mengaktifkan/mematikan 2FA-nya sendiri. */
+    public static function refreshTwoFactorFlag(): void
+    {
+        $user = self::user();
+        if ($user !== null) {
+            $_SESSION['totp_enabled'] = TotpService::isEnabled($user['id']);
+        }
+    }
+
+    /** Pengaturan "Wajibkan 2FA": '' (tidak), 'admin', atau 'all'. */
+    public static function twoFactorRequiredFor(string $role): bool
+    {
+        $policy = SettingsService::get('two_factor_required');
+        return $policy === 'all' || ($policy === 'admin' && $role === 'admin');
+    }
+
+    /**
+     * User yang wajib 2FA tapi belum mengaktifkannya hanya boleh membuka
+     * halaman Pengaturan (untuk setup), logout, dan ganti bahasa.
+     */
+    public static function needsTwoFactorEnrollment(): bool
+    {
+        $user = self::user();
+        return $user !== null && empty($_SESSION['totp_enabled']) && self::twoFactorRequiredFor($user['role']);
+    }
+
+    private static function enforceTwoFactorEnrollment(): void
+    {
+        if (!self::needsTwoFactorEnrollment()) {
+            return;
+        }
+        $script = basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''));
+        if (in_array($script, ['settings.php', 'logout.php', 'set_locale.php', 'ajax_session.php'], true)) {
+            return;
+        }
+        if (self::isAjax() && !headers_sent()) {
+            http_response_code(403);
+            header('Content-Type: application/json; charset=UTF-8');
+            header('Cache-Control: no-store');
+            echo json_encode(['ok' => false, 'error' => 'two_factor_required']);
+            exit;
+        }
+        flash('warning', 'Administrator mewajibkan autentikasi dua faktor (2FA). Aktifkan 2FA dulu sebelum memakai panel.');
+        redirect('/settings#two-factor');
     }
 
     /**
@@ -433,6 +596,9 @@ final class Auth
             if (($now - $lastRegen) > self::REGEN_INTERVAL_SECONDS) {
                 self::regenerateSessionId();
                 $_SESSION['last_regen'] = $now;
+                // 2FA bisa direset admin / yp reset-2fa saat sesi ini masih
+                // hidup - status "Wajibkan 2FA" ikut diperbarui berkala.
+                self::refreshTwoFactorFlag();
             }
         }
     }

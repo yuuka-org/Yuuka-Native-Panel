@@ -68,6 +68,12 @@ return [
         'submit' => 'Login',
         'error_required' => 'Username dan password wajib diisi.',
         'remember' => 'Ingat perangkat ini ({days} hari)',
+        '2fa_title' => 'Verifikasi Dua Langkah',
+        '2fa_hint' => 'Masukkan kode 6 digit dari aplikasi authenticator untuk {user}.',
+        '2fa_code' => 'Kode autentikasi',
+        '2fa_backup_hint' => 'Tidak bisa membuka aplikasinya? Masukkan salah satu kode cadangan (format XXXXX-XXXXX).',
+        '2fa_submit' => 'Verifikasi',
+        '2fa_cancel' => 'Batal, kembali ke login',
     ],
     'footer' => [
         'brand' => 'Yuuka Server Panel',
