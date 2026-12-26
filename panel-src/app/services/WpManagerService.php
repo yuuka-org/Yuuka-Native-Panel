@@ -243,7 +243,7 @@ final class WpManagerService
 
     private static function assertPluginFileFormat(string $pluginFile): void
     {
-        if (!preg_match('#^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.php$#', $pluginFile)) {
+        if (!preg_match('#^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+\.php$#D', $pluginFile)) {
             throw new InvalidArgumentException('Format file plugin tidak valid');
         }
     }
@@ -399,7 +399,7 @@ final class WpManagerService
 
     private static function assertThemeFolderFormat(string $folder): void
     {
-        if (!preg_match('/^[A-Za-z0-9_.\-]+$/', $folder)) {
+        if (!preg_match('/^[A-Za-z0-9_.\-]+$/D', $folder)) {
             throw new InvalidArgumentException('Nama folder tema tidak valid');
         }
     }

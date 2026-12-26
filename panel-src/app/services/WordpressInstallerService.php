@@ -63,7 +63,7 @@ final class WordpressInstallerService
      */
     public static function downloadSpecificVersion(string $version): array
     {
-        if (!preg_match('/^\d{1,2}\.\d{1,2}(\.\d{1,3})?$/', $version)) {
+        if (!preg_match('/^\d{1,2}\.\d{1,2}(\.\d{1,3})?$/D', $version)) {
             throw new InvalidArgumentException('Format versi WordPress tidak valid (contoh: 6.4.5)');
         }
 

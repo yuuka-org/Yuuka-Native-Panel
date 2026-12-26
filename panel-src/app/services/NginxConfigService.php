@@ -159,7 +159,7 @@ final class NginxConfigService
             'tutup_https' => $head . $https("    return 444;\n"),
             'tutup' => $head . "server {\n    listen 80 default_server;\n    listen [::]:80 default_server;\n    server_name _;\n{$acme}    location / {\n        return 444;\n    }\n}\n\n" . $https("    return 444;\n"),
             'alihkan' => (function () use ($head, $acme, $https, $redirectDomain): string {
-                if (!preg_match('/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/', $redirectDomain)) {
+                if (!preg_match('/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/D', $redirectDomain)) {
                     throw new InvalidArgumentException('Domain tujuan alihan tidak valid');
                 }
                 return $head . "server {\n    listen 80 default_server;\n    listen [::]:80 default_server;\n    server_name _;\n{$acme}    location / {\n        return 301 https://{$redirectDomain}\$request_uri;\n    }\n}\n\n" . $https("    return 301 https://{$redirectDomain}\$request_uri;\n");

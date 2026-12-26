@@ -86,7 +86,7 @@ final class RuntimeService
         // Go/Bun (Sistem > Tools): kosong = sudah dihapus, ikut disimpan.
         foreach (['go' => 'go_version', 'bun' => 'bun_version'] as $tool => $key) {
             $value = (string) ($status['tools'][$tool] ?? '');
-            if (preg_match('/^[0-9.]*$/', $value) && SettingsService::get($key) !== $value) {
+            if (preg_match('/^[0-9.]*$/D', $value) && SettingsService::get($key) !== $value) {
                 SettingsService::set($key, $value);
             }
         }
@@ -149,9 +149,9 @@ final class RuntimeService
         $value = trim($value);
         $ok = in_array($version, PhpService::ALL_VERSIONS, true) && isset(self::PHP_INI[$key])
             && match ($key) {
-                'memory_limit' => preg_match('/^(-1|[0-9]{1,6}[KMG]?)$/', $value) === 1,
-                'upload_max_filesize', 'post_max_size' => preg_match('/^[0-9]{1,5}[KMG]?$/', $value) === 1,
-                default => preg_match('/^[0-9]{1,7}$/', $value) === 1,
+                'memory_limit' => preg_match('/^(-1|[0-9]{1,6}[KMG]?)$/D', $value) === 1,
+                'upload_max_filesize', 'post_max_size' => preg_match('/^[0-9]{1,5}[KMG]?$/D', $value) === 1,
+                default => preg_match('/^[0-9]{1,7}$/D', $value) === 1,
             };
         if (!$ok) {
             throw new InvalidArgumentException('Nilai pengaturan PHP tidak valid');

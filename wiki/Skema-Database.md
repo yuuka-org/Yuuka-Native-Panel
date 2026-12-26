@@ -39,7 +39,7 @@ Kode cadangan 2FA sekali pakai (10 per user, dibuat ulang lewat Pengaturan).
 
 ## `login_attempts`
 
-Rate limiting brute force (5x gagal / 15 menit per IP+username, ditegakkan
+Rate limiting brute force (5x gagal / 15 menit, dihitung per username ATAU per IP, ditegakkan
 di `panel-src/app/helpers/auth.php`).
 
 | Kolom | Keterangan |

@@ -121,8 +121,8 @@ final class EnvService
     /** Nama file yang dianggap file environment: .env, .env.production, production.env, dst. */
     public static function isEnvFileName(string $fileName): bool
     {
-        return (bool) preg_match('/^\.env(\.[A-Za-z0-9_-]+)?$/', $fileName)
-            || (bool) preg_match('/^[A-Za-z0-9_-]+\.env$/', $fileName);
+        return (bool) preg_match('/^\.env(\.[A-Za-z0-9_-]+)?$/D', $fileName)
+            || (bool) preg_match('/^[A-Za-z0-9_-]+\.env$/D', $fileName);
     }
 
     /**

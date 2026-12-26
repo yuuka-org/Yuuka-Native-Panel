@@ -164,13 +164,13 @@ final class TerminalService
 
     private static function phpVersion(string $v): string
     {
-        return preg_match('/^\d{1,2}\.\d{1,2}$/', $v) ? $v : '';
+        return preg_match('/^\d{1,2}\.\d{1,2}$/D', $v) ? $v : '';
     }
 
     private static function nodeVersion(string $v): string
     {
         $v = ltrim($v, 'vV');
         $v = explode('.', $v)[0];
-        return preg_match('/^\d{1,3}$/', $v) ? $v : '';
+        return preg_match('/^\d{1,3}$/D', $v) ? $v : '';
     }
 }

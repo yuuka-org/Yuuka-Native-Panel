@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (PHP, bash, ShellCheck, JS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: ShellCheck
+        run: shellcheck --version
+      - run: bash tests/lint.sh
+
+  unit:
+    name: Unit test PHP ${{ matrix.php }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Versi PHP yang bisa dipilih installer sebagai default (panel butuh >= 8.1).
+        php: ['8.1', '8.2', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: openssl, mbstring, pdo_mysql
+          coverage: none
+          tools: composer:v2
+      - name: PHP syntax
+        run: find panel-src -name '*.php' -not -path '*/assets/vendor/*' -print0 | xargs -0 -n1 -P4 php -l > /dev/null
+      - uses: actions/cache@v4
+        with:
+          path: tests/vendor
+          key: composer-${{ matrix.php }}-${{ hashFiles('tests/composer.lock') }}
+      - run: composer install --no-interaction --no-progress
+        working-directory: tests
+      - run: vendor/bin/phpunit
+        working-directory: tests
+
+  panel-exec:
+    name: panel-exec.sh (validasi argumen)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/bash/panel_exec_test.sh
+
+  integration:
+    name: Integrasi (MariaDB + Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          # Kata sandi khusus container CI sekali pakai - bukan rahasia.
+          MARIADB_ROOT_PASSWORD: ci-root-password
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: '3306'
+      DB_ROOT_PASSWORD: ci-root-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: openssl, mbstring, pdo_mysql
+          coverage: none
+          tools: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: tests
+      - run: npx playwright install --with-deps chromium
+        working-directory: tests
+      - name: Setup panel (DB, migrasi 2x, server)
+        run: bash tests/integration/setup.sh
+      - name: Tes browser
+        run: node --test --test-concurrency=1 --test-reporter=spec integration/e2e.test.js
+        working-directory: tests
+      - name: Kumpulkan log
+        if: failure()
+        run: |
+          mkdir -p tests/artifacts
+          cp "${RUNNER_TEMP}/yuuka-it/"*.log tests/artifacts/ 2>/dev/null || true
+          cp "${RUNNER_TEMP}/yuuka-it/panel/storage/logs/"*.log tests/artifacts/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: integration-artifacts
+          path: tests/artifacts
+          retention-days: 7

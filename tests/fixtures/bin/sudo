@@ -1,0 +1,4 @@
+#!/bin/sh
+# sudo tiruan untuk tes Executor: buang "-n", jalankan sisanya sebagai user saat ini.
+[ "$1" = "-n" ] && shift
+exec "$@"

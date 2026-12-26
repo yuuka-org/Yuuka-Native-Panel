@@ -63,7 +63,7 @@ final class SecurityService
                     break;
                 case 'jail':
                     $p = explode('|', $val);
-                    if (count($p) === 5 && preg_match('/^[A-Za-z0-9_-]{1,40}$/', $p[0])) {
+                    if (count($p) === 5 && preg_match('/^[A-Za-z0-9_-]{1,40}$/D', $p[0])) {
                         $st['jails'][$p[0]] = [
                             'failed' => (int) $p[1], 'banned' => (int) $p[2], 'total' => (int) $p[3],
                             'ips' => array_values(array_filter($words($p[4]), static fn ($ip) => filter_var($ip, FILTER_VALIDATE_IP) !== false)),
@@ -98,7 +98,7 @@ final class SecurityService
 
     public static function validCidr(string $value): bool
     {
-        if (!preg_match('#^([0-9a-fA-F:.]{2,45})(?:/([0-9]{1,3}))?$#', $value, $m)) {
+        if (!preg_match('#^([0-9a-fA-F:.]{2,45})(?:/([0-9]{1,3}))?$#D', $value, $m)) {
             return false;
         }
         $isV6 = filter_var($m[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
@@ -165,7 +165,7 @@ final class SecurityService
         $from = trim($from);
         if ($port === '' || $port === 'any') {
             $port = 'any';
-        } elseif (!preg_match('/^[0-9]{1,5}(:[0-9]{1,5})?$/', $port)) {
+        } elseif (!preg_match('/^[0-9]{1,5}(:[0-9]{1,5})?$/D', $port)) {
             throw new InvalidArgumentException('Port harus angka (mis. 8080) atau rentang (mis. 3000:3100)');
         }
         if (!in_array($proto, ['', 'tcp', 'udp'], true)) {
@@ -187,7 +187,7 @@ final class SecurityService
 
     public static function deleteRule(int $index, string $spec, ?int $userId): void
     {
-        if ($index < 0 || $index > 9999 || !preg_match("#^ufw [A-Za-z0-9 ./:'_-]{1,200}$#", $spec)) {
+        if ($index < 0 || $index > 9999 || !preg_match("#^ufw [A-Za-z0-9 ./:'_-]{1,200}$#D", $spec)) {
             throw new InvalidArgumentException('Aturan tidak valid');
         }
         self::exec('security-fw', ['delete', (string) $index, $spec], $userId, 'security.firewall', 'Hapus aturan: ' . substr($spec, 4));
@@ -202,7 +202,7 @@ final class SecurityService
                 continue;
             }
             $v = trim((string) $values[$key]);
-            if (!preg_match('/^[0-9]{1,8}$/', $v) || (int) $v < $min || (int) $v > $max) {
+            if (!preg_match('/^[0-9]{1,8}$/D', $v) || (int) $v < $min || (int) $v > $max) {
                 throw new InvalidArgumentException("Nilai {$key} harus {$min}-{$max}");
             }
             $v = (string) (int) $v;

@@ -122,7 +122,8 @@ cmd_panel_status() {
     local vhost
     vhost=$(panel_vhost_file)
     if [[ -n "$vhost" ]]; then
-        local enabled_link="/etc/nginx/sites-enabled/$(basename "$vhost")"
+        local enabled_link
+        enabled_link="/etc/nginx/sites-enabled/$(basename "$vhost")"
         if [[ -L "$enabled_link" ]]; then
             log_ok "Vhost Nginx: aktif ($(basename "$vhost"))"
         else
@@ -153,7 +154,8 @@ cmd_panel_toggle() {
     local vhost
     vhost=$(panel_vhost_file)
     [[ -n "$vhost" ]] || { log_warn "Vhost panel tidak ditemukan"; return 1; }
-    local enabled_link="/etc/nginx/sites-enabled/$(basename "$vhost")"
+    local enabled_link
+    enabled_link="/etc/nginx/sites-enabled/$(basename "$vhost")"
     local phpfpm
     phpfpm=$(panel_php_fpm_service)
 
@@ -317,7 +319,8 @@ cmd_change_port_panel() {
     vhost=$(panel_vhost_file)
     [[ -n "$vhost" ]] || die "Vhost panel tidak ditemukan"
 
-    local backup="${vhost}.bak.$(date +%Y%m%d%H%M%S)"
+    local backup
+    backup="${vhost}.bak.$(date +%Y%m%d%H%M%S)"
     cp -a "$vhost" "$backup"
     sed -i -E "s/listen [0-9]+;/listen ${port};/; s/listen \[::\]:[0-9]+;/listen [::]:${port};/" "$vhost"
 

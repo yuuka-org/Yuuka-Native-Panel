@@ -190,7 +190,7 @@ final class NineRouterInstallerService
         // Settings; anything non-numeric (e.g. 'unknown' from an import)
         // falls back to the catalog's own requirement.
         $nodeVersion = (string) $nodeApp['node_version'];
-        if (!preg_match('/^\d{1,3}$/', $nodeVersion)) {
+        if (!preg_match('/^\d{1,3}$/D', $nodeVersion)) {
             $nodeVersion = (string) (AppCatalog::get(self::APP_SLUG)['node_version'] ?? '22');
         }
 
@@ -303,7 +303,7 @@ final class NineRouterInstallerService
      */
     public static function listModels(string $baseUrl, string $apiKey): array
     {
-        if (!preg_match('#^http://127\.0\.0\.1:\d{1,5}/v1$#', $baseUrl)) {
+        if (!preg_match('#^http://127\.0\.0\.1:\d{1,5}/v1$#D', $baseUrl)) {
             throw new InvalidArgumentException('Endpoint 9Router tidak valid');
         }
         if (strlen($apiKey) > 512 || preg_match('/[\x00-\x20\x7f]/', $apiKey)) {

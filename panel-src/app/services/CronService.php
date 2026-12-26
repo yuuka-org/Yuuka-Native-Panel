@@ -40,7 +40,7 @@ final class CronService
         string $commandArg,
         ?int $userId
     ): array {
-        if (!preg_match('/^[a-zA-Z0-9 _-]{1,100}$/', $name)) {
+        if (!preg_match('/^[a-zA-Z0-9 _-]{1,100}$/D', $name)) {
             throw new InvalidArgumentException('Nama cron job tidak valid');
         }
         if (!Validator::cronSchedule($schedule)) {

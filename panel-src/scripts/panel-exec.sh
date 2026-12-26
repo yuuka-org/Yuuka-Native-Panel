@@ -149,8 +149,9 @@ require_path_within() {
     printf '%s' "$resolved"
 }
 
-RE_SITENAME='^[a-zA-Z0-9._-]{1,200}$'
-RE_APPNAME='^[a-zA-Z0-9_-]{1,64}$'
+# Karakter pertama bukan '-' / '.': nama tidak pernah terbaca sebagai opsi perintah.
+RE_SITENAME='^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,199}$'
+RE_APPNAME='^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$'
 RE_DOMAIN='^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$'
 # HTTPS only, deliberately - no git@host:path SSH form, which would need
 # a deploy key provisioned for the www-data user (a whole separate
@@ -563,6 +564,8 @@ op_nginx_delete_htpasswd() {
 op_panel_security_entrance_set() {
     local mode="$1"
     require_match "$mode" "$RE_ENABLE_DISABLE" "mode"
+    # Validasi path sebelum menyentuh apa pun (mkdir / salinan cadangan).
+    [[ "$mode" == "disable" ]] || require_match "${2:-}" "$RE_SECURITY_ENTRANCE_PATH" "path"
     local snippet="${NGINX_SNIPPETS}/includes/security-entrance.conf"
     mkdir -p "$(dirname "$snippet")"
 
@@ -770,7 +773,9 @@ python_installed() {
 # python_prepare_app <app> <app_dir> <3.x>: .venv on that Python version,
 # dependencies, and a placeholder app.py when the start file is missing.
 python_prepare_app() {
-    local app="$1" app_dir="$2" v="$3" out venv="${app_dir}/.venv"
+    # Dua `local`: dalam satu `local`, ${app_dir} masih nilai lama (milik pemanggil).
+    local app="$1" app_dir="$2" v="$3" out
+    local venv="${app_dir}/.venv"
     [[ -x "$UV_BIN" ]] || fail "uv belum terpasang - jalankan 'sudo bash update.sh' (atau 'sudo yp python add ${v}')"
     python_installed "$v" || fail "Python ${v} belum terpasang - tambahkan di Sistem > Python"
     [[ -L "$venv" ]] && fail "Folder .venv aplikasi adalah symlink, ditolak"
@@ -1812,14 +1817,55 @@ security_fw_do() {
     esac
 }
 
+# Validasi sintaks argumen SEBELUM keluar sandbox (systemd-run): argumen
+# yang jelas salah tidak pernah sampai ke unit root di luar sandbox.
+# Pengecekan yang butuh kondisi sistem (port terlindungi, daftar aturan
+# saat ini, status fail2ban) tetap di security_fw_do / security_f2b_do.
+security_fw_precheck() {
+    case "${1:-}" in
+        enable|disable) ;;
+        allow|deny)
+            require_match "${2:-}" "$RE_FW_PORT" "port"
+            local port="${2%%/*}"
+            if [[ "$port" != "any" ]]; then
+                local lo="${port%%:*}" hi="${port##*:}"
+                (( 10#$lo >= 1 && 10#$lo <= 65535 && 10#$hi >= 1 && 10#$hi <= 65535 && 10#$lo <= 10#$hi )) || fail "Port harus 1-65535"
+            fi
+            [[ -z "${3:-}" ]] || valid_cidr "$3" || fail "IP / CIDR sumber tidak valid"
+            ;;
+        delete)
+            [[ "${2:-}" =~ ^[0-9]{1,4}$ ]] || fail "Nomor aturan tidak valid"
+            [[ "${3:-}" =~ ^ufw\ [A-Za-z0-9\ ./:\'_-]{1,200}$ ]] || fail "Aturan tidak valid"
+            ;;
+        *) fail "Aksi firewall tidak dikenal" ;;
+    esac
+}
+
+security_f2b_precheck() {
+    case "${1:-}" in
+        apply) ;;
+        set)
+            local re
+            [[ "${2:-}" != "IGNOREIP" ]] || fail "Pakai ignore-add / ignore-del untuk whitelist"
+            re=$(f2b_key_regex "${2:-}") || fail "Kunci pengaturan Fail2ban tidak dikenal"
+            [[ "${3:-}" =~ $re ]] || fail "Nilai tidak valid untuk ${2}"
+            ;;
+        ignore-add|ignore-del) valid_cidr "${2:-}" || fail "IP / CIDR tidak valid" ;;
+        ban|unban)
+            [[ "$1" == "unban" && "${2:-}" == "all" ]] || require_match "${2:-}" "$RE_F2B_JAIL" "jail"
+            valid_ip "${3:-}" || fail "IP tidak valid"
+            ;;
+        *) fail "Aksi Fail2ban tidak dikenal" ;;
+    esac
+}
+
 op_security_fw() {
-    # Validasi awal di sini juga (sebelum keluar sandbox).
-    case "${1:-}" in enable|disable|allow|deny|delete) ;; *) fail "Aksi firewall tidak dikenal" ;; esac
+    security_fw_precheck "$@"
     security_outside fw "$@" || security_fw_do "$@"
 }
 
 op_security_f2b() {
-    case "${1:-}" in apply|set|ignore-add|ignore-del|ban|unban) ;; *) fail "Aksi Fail2ban tidak dikenal" ;; esac
+    security_f2b_precheck "$@"
     security_outside f2b "$@" || security_f2b_do "$@"
 }
 
@@ -2670,7 +2716,8 @@ op_service_status() {
 op_service_restart() {
     local svc="$1"
     require_match "$svc" "$RE_RESTARTABLE_SERVICE" "service"
-    local unit="yuuka-panel-restart-$(echo "$svc" | tr -c 'a-zA-Z0-9' '-')"
+    local unit
+    unit="yuuka-panel-restart-$(echo "$svc" | tr -c 'a-zA-Z0-9' '-')"
     systemd-run --unit="$unit" --collect \
         --description="Yuuka Panel: restart ${svc}" \
         -- /bin/bash -c "sleep 1; systemctl restart '${svc}'" \
@@ -2766,7 +2813,7 @@ op_runtime_status() {
     cur=$(basename "$(readlink -f /etc/alternatives/php 2>/dev/null)" 2>/dev/null)
     [[ "$cur" =~ ^php([0-9]+\.[0-9]+)$ ]] && echo "php_default:${BASH_REMATCH[1]}" || echo "php_default:"
 
-    local nvm_versions="${NODEAPPS_HOME}/.nvm/versions/node" d full major best nlist="" 
+    local nvm_versions="${NODEAPPS_HOME}/.nvm/versions/node" d full major nlist=""
     declare -A best_full=()
     if [[ -d "$nvm_versions" ]]; then
         for d in "$nvm_versions"/v*; do

@@ -131,7 +131,7 @@ sebelum mengubah file konfigurasi yang sudah ada (`backup_path()` di
 | Tanpa `eval` | Tidak ada satupun `eval()` PHP maupun `eval` bash di seluruh codebase. |
 | Fungsi berbahaya dimatikan | Pool PHP-FPM panel menonaktifkan `exec, passthru, shell_exec, system, popen, pcntl_exec` di `php.ini` (hanya `proc_open` yang aktif, dan hanya dipakai oleh `Executor`). |
 | Sandbox filesystem | `open_basedir` pool panel dikunci ke `/opt/server-panel:/tmp:/proc` (`/proc` untuk statistik CPU/RAM read-only). Panel **tidak pernah** membaca langsung file milik `www-data`/`nodeapps` — semua lewat `panel-exec.sh`. |
-| Autentikasi | `password_hash()` (bcrypt), session regenerasi setelah login & tiap 5 menit, idle timeout + absolute timeout, cookie `HttpOnly` + `Secure` + `SameSite=Lax`, rate limiting brute force (5x gagal / 15 menit per IP+username), log semua percobaan login. |
+| Autentikasi | `password_hash()` (bcrypt), session regenerasi setelah login & tiap 5 menit, idle timeout + absolute timeout, cookie `HttpOnly` + `Secure` + `SameSite=Lax`, rate limiting brute force (5x gagal / 15 menit, dihitung per username atau per IP), log semua percobaan login. |
 | CSRF | Token per-session, divalidasi di setiap POST (`Csrf::validateRequest()`), dibandingkan dengan `hash_equals()`. |
 | SQL Injection | Seluruh query panel pakai PDO prepared statement. Untuk operasi DDL (nama database/user, yang tidak bisa di-bind sebagai parameter), identifier divalidasi whitelist regex ketat sebelum interpolasi. |
 | XSS | Semua output ke HTML lewat helper `e()` (htmlspecialchars ENT_QUOTES). |
@@ -221,7 +221,18 @@ dipahami & diaudit, bukan karena keterbatasan teknis:
   phpmyadmin`) khusus untuk menghindari dependency Apache/dbconfig-common
   bawaan paket Ubuntu.
 
-## 8. Menemukan Bug atau Kejanggalan?
+## 8. Tes & CI
+
+```bash
+bash tests/run.sh            # lint, unit test PHP, panel-exec.sh, integrasi (MariaDB + Chromium)
+bash tests/run.sh --no-e2e   # tanpa integrasi
+```
+
+Folder `tests/` tidak ikut terpasang di server. CI GitHub Actions
+(`.github/workflows/ci.yml`) menjalankan semuanya di PHP 8.1–8.4. Detail:
+[wiki Tes & CI](wiki/Testing.md).
+
+## 9. Menemukan Bug atau Kejanggalan?
 
 Sebelum melapor, cek dulu [Troubleshooting](wiki/Troubleshooting.md) —
 kemungkinan sudah pernah terjadi & ada solusinya di situ. Kalau belum
@@ -242,7 +253,7 @@ Untuk kerentanan keamanan (bukan bug fungsional biasa), lihat
 [Model Keamanan](wiki/Keamanan.md) sebelum melaporkan secara publik di
 Issues — pertimbangkan jalur pelaporan privat kalau tersedia.
 
-## 9. Lisensi
+## 10. Lisensi
 
 [MIT License](LICENSE) — bebas dipakai, dimodifikasi, dan didistribusikan
 ulang (termasuk untuk keperluan komersial), selama keterangan copyright

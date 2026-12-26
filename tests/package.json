@@ -1,0 +1,11 @@
+{
+  "name": "yuuka-panel-tests",
+  "private": true,
+  "description": "Tes integrasi panel (dev only).",
+  "scripts": {
+    "e2e": "node --test --test-concurrency=1 integration/e2e.test.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

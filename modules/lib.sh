@@ -13,6 +13,7 @@ YUUKA_LIB_LOADED=1
 # ---------------------------------------------------------------------------
 # Colors
 # ---------------------------------------------------------------------------
+# shellcheck disable=SC2034  # palet lengkap, dipakai modul/plugin sesuai kebutuhan
 if [[ -t 1 ]]; then
     C_RESET='\033[0m'
     C_BOLD='\033[1m'
@@ -275,7 +276,8 @@ backup_path() {
     [[ -e "$target" ]] || return 0
     local ts
     ts=$(date +%Y%m%d-%H%M%S)
-    local dest="${BACKUP_ROOT}/$(echo "$target" | sed 's#^/##; s#/#_#g')_${ts}"
+    local dest
+    dest="${BACKUP_ROOT}/$(echo "$target" | sed 's#^/##; s#/#_#g')_${ts}"
     mkdir -p "$BACKUP_ROOT"
     cp -a "$target" "$dest" 2>/dev/null && \
         log_info "Backup dibuat: $dest" || \

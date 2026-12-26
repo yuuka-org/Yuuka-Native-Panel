@@ -75,7 +75,7 @@ final class NodeService
             return '';
         }
         $v = trim(SettingsService::get("{$runtime}_version"));
-        return preg_match('/^[0-9][0-9.]*$/', $v) ? $v : '';
+        return preg_match('/^[0-9][0-9.]*$/D', $v) ? $v : '';
     }
 
     /** "Python 3.13" / "Go 1.27.5" / "Node.js 22" - label singkat untuk daftar & log. */

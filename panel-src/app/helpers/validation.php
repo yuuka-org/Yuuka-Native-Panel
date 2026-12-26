@@ -12,7 +12,7 @@ final class Validator
     public static function domain(string $value): bool
     {
         return (bool) preg_match(
-            '/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/',
+            '/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$/D',
             $value
         ) && strlen($value) <= 190;
     }
@@ -24,22 +24,22 @@ final class Validator
 
     public static function appName(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_-]{1,64}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}$/D', $value);
     }
 
     public static function dbName(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_]{1,64}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_]{1,64}$/D', $value);
     }
 
     public static function dbUser(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_]{1,32}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_]{1,32}$/D', $value);
     }
 
     public static function username(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_.-]{3,64}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_.-]{3,64}$/D', $value);
     }
 
     public static function port(int $value, int $min = 1024, int $max = 65535): bool
@@ -67,7 +67,7 @@ final class Validator
     /** Environment variable names: uppercase, digits, underscore - shell/PM2 safe */
     public static function envVarName(string $value): bool
     {
-        return (bool) preg_match('/^[A-Z_][A-Z0-9_]{0,127}$/', $value);
+        return (bool) preg_match('/^[A-Z_][A-Z0-9_]{0,127}$/D', $value);
     }
 
     public static function envVarValue(string $value): bool
@@ -87,7 +87,7 @@ final class Validator
             return false;
         }
         foreach ($fields as $field) {
-            if (!preg_match('/^[0-9*\/,-]{1,32}$/', $field)) {
+            if (!preg_match('/^[0-9*\/,-]{1,32}$/D', $field)) {
                 return false;
             }
         }
@@ -99,7 +99,7 @@ final class Validator
         if (str_contains($value, '..') || str_starts_with($value, '/')) {
             return false;
         }
-        return (bool) preg_match('#^[a-zA-Z0-9_./-]{1,255}$#', $value);
+        return (bool) preg_match('#^[a-zA-Z0-9_./-]{1,255}$#D', $value);
     }
 
     /**
@@ -120,7 +120,7 @@ final class Validator
         // ":" as in --directory=/ or unix:/x) and no "..": the app may only
         // run/serve what is inside its own folder.
         return strlen($value) <= 255 && !str_contains($value, '..')
-            && (bool) preg_match('#^[A-Za-z0-9_./:=,@+$-]+( [A-Za-z0-9_./:=,@+$-]+)*$#', $value)
+            && (bool) preg_match('#^[A-Za-z0-9_./:=,@+$-]+( [A-Za-z0-9_./:=,@+$-]+)*$#D', $value)
             && !preg_match('#(^|[ =:])/#', $value);
     }
 
@@ -132,9 +132,9 @@ final class Validator
     {
         $bin = explode(' ', $value, 2)[0];
         return self::pythonStartCommand($value)
-            && (bool) preg_match('#^(\./)?[A-Za-z0-9_][A-Za-z0-9_./-]*$#', $bin) && !str_ends_with($bin, '/')
+            && (bool) preg_match('#^(\./)?[A-Za-z0-9_][A-Za-z0-9_./-]*$#D', $bin) && !str_ends_with($bin, '/')
             // the binary is `go build -o` output - never a source/module file
-            && !preg_match('#(\.go|(^|/)go\.(mod|sum))$#', $bin);
+            && !preg_match('#(\.go|(^|/)go\.(mod|sum))$#D', $bin);
     }
 
     /** Bun app: arguments for `bun` (index.ts, run start, --hot src/index.ts). */
@@ -145,7 +145,7 @@ final class Validator
 
     public static function buildCommand(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_.\/ -]{1,255}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_.\/ -]{1,255}$/D', $value);
     }
 
     /**
@@ -160,18 +160,18 @@ final class Validator
     {
         // Bound kept in sync with RE_GIT_URL in panel-exec.sh (200, not
         // 500) - see that constant's comment for why.
-        return (bool) preg_match('/^https:\/\/[a-zA-Z0-9._~:\/?#@!$&*+,;=%-]{1,200}$/', $value);
+        return (bool) preg_match('/^https:\/\/[a-zA-Z0-9._~:\/?#@!$&*+,;=%-]{1,200}$/D', $value);
     }
 
     /** Mirrors RE_GIT_BRANCH in panel-exec.sh exactly. */
     public static function gitBranch(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9._\/-]{1,200}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9._\/-]{1,200}$/D', $value);
     }
 
     public static function maxMemoryRestart(string $value): bool
     {
-        return (bool) preg_match('/^[0-9]{1,6}[KMG]?$/', $value);
+        return (bool) preg_match('/^[0-9]{1,6}[KMG]?$/D', $value);
     }
 
     /**
@@ -227,7 +227,7 @@ final class Validator
 
     public static function sitename(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9._-]{1,200}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,199}$/D', $value);
     }
 
     public static function serviceName(string $value): bool
@@ -249,7 +249,7 @@ final class Validator
      */
     public static function wpSlug(string $value): bool
     {
-        return strlen($value) <= 200 && (bool) preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/', $value);
+        return strlen($value) <= 200 && (bool) preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/D', $value);
     }
 
     /**
@@ -261,7 +261,7 @@ final class Validator
      */
     public static function chmodMode(string $value): bool
     {
-        if (!preg_match('/^[0-7]{3}$/', $value)) {
+        if (!preg_match('/^[0-7]{3}$/D', $value)) {
             return false;
         }
         return !in_array($value[2], ['2', '3', '6', '7'], true);
@@ -295,13 +295,13 @@ final class Validator
         if (!str_starts_with($value, '/var/www/') || str_contains($value, '..') || strlen($value) > 255) {
             return false;
         }
-        return (bool) preg_match('#^[a-zA-Z0-9._/-]+$#', $value);
+        return (bool) preg_match('#^[a-zA-Z0-9._/-]+$#D', $value);
     }
 
     /** Space-separated list of index filenames (nginx `index` directive value). */
     public static function indexFileList(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_.-]{1,64}( [a-zA-Z0-9_.-]{1,64}){0,9}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_.-]{1,64}( [a-zA-Z0-9_.-]{1,64}){0,9}$/D', $value);
     }
 
     /**
@@ -315,7 +315,7 @@ final class Validator
      */
     public static function targetUrl(string $value): bool
     {
-        if (strlen($value) > 255 || !preg_match('/^https?:\/\/[a-zA-Z0-9._~:\/?#\[\]@!$&*+,=%-]{1,240}$/', $value)) {
+        if (strlen($value) > 255 || !preg_match('/^https?:\/\/[a-zA-Z0-9._~:\/?#\[\]@!$&*+,=%-]{1,240}$/D', $value)) {
             return false;
         }
         $parts = parse_url($value);
@@ -325,13 +325,13 @@ final class Validator
     /** Reverse Proxy path prefix - an absolute Nginx location path. */
     public static function urlPathPrefix(string $value): bool
     {
-        return (bool) preg_match('#^/[a-zA-Z0-9_./-]{0,254}$#', $value);
+        return (bool) preg_match('#^/[a-zA-Z0-9_./-]{0,254}$#D', $value);
     }
 
     /** Comma-separated file extensions - Hotlink Protection's URL Suffix and Deny Access's Suffix, both backed by the same tag-chip UI. */
     public static function extensionCsvList(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9]{1,10}(,[a-zA-Z0-9]{1,10}){0,29}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9]{1,10}(,[a-zA-Z0-9]{1,10}){0,29}$/D', $value);
     }
 
     /** One allowed referrer per line - domains, optionally with a leading "*." wildcard. */
@@ -356,13 +356,13 @@ final class Validator
     /** Plugin directory/slug name - mirrors panel-exec.sh's RE_PLUGIN_SLUG exactly. */
     public static function pluginSlug(string $value): bool
     {
-        return (bool) preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $value);
+        return (bool) preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/D', $value);
     }
 
     /** Plugin bin/*.sh script name (without extension) - mirrors panel-exec.sh's RE_PLUGIN_SCRIPT exactly. */
     public static function pluginScript(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_-]{1,64}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_-]{1,64}$/D', $value);
     }
 
     /**
@@ -374,6 +374,6 @@ final class Validator
      */
     public static function securityEntrancePath(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_-]{3,64}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_-]{3,64}$/D', $value);
     }
 }

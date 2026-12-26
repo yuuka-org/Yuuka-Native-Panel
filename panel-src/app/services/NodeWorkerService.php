@@ -175,7 +175,7 @@ final class NodeWorkerService
     /** Argumen CLI untuk script: tanpa metakarakter shell / baris baru (dikirim sebagai string JSON, tidak lewat shell). */
     public static function validArgs(string $value): bool
     {
-        return (bool) preg_match('/^[a-zA-Z0-9_.,:=@\/+ -]{1,255}$/', $value);
+        return (bool) preg_match('/^[a-zA-Z0-9_.,:=@\/+ -]{1,255}$/D', $value);
     }
 
     /**

@@ -73,7 +73,7 @@ final class RefreshTokenService
     private static function readCookie(): ?array
     {
         $raw = $_COOKIE[self::COOKIE_NAME] ?? '';
-        if (!is_string($raw) || !preg_match('/^([a-f0-9]{24}):([a-f0-9]{64})$/', $raw, $m)) {
+        if (!is_string($raw) || !preg_match('/^([a-f0-9]{24}):([a-f0-9]{64})$/D', $raw, $m)) {
             return null;
         }
         return [$m[1], $m[2]];

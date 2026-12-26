@@ -20,6 +20,7 @@ berbasis PHP native + Bootstrap 5 — tanpa Docker, tanpa Apache.
 12. [CLI `yp`](Yp-CLI.md) — CLI administrasi server via SSH (start/stop/restart, reset kredensial, firewall & Fail2ban, repair, update, custom-build)
 13. [Pengembangan Plugin](Plugin-Development.md) — format manifest, hook menu/routes/cron, dispatch root-exec, model trust (root penuh, tanpa sandbox)
 14. [Internasionalisasi](Internasionalisasi.md) — cara kerja `t()`, resolusi bahasa aktif, cara menambah string/bahasa baru
+15. [Tes & CI](Testing.md) — menjalankan tes lokal, isi tiap suite, workflow GitHub Actions
 
 ## Ringkasan Cepat
 

@@ -74,7 +74,7 @@ final class TotpService
     public static function matchStep(string $secret, string $code, ?int $lastStep = null, ?int $time = null): ?int
     {
         $code = preg_replace('/\s+/', '', $code) ?? '';
-        if (!preg_match('/^\d{' . self::DIGITS . '}$/', $code)) {
+        if (!preg_match('/^\d{' . self::DIGITS . '}$/D', $code)) {
             return null;
         }
         $now = self::currentStep($time);
@@ -115,7 +115,7 @@ final class TotpService
             return null;
         }
         $input = trim($input);
-        if (preg_match('/^\d[\d\s]*$/', $input)) {
+        if (preg_match('/^\d[\d\s]*$/D', $input)) {
             $secret = EnvService::decrypt((string) $row['totp_secret_enc']);
             if ($secret === '') {
                 return null;
@@ -143,7 +143,7 @@ final class TotpService
      */
     public static function enable(int $userId, string $secret, int $usedStep): array
     {
-        if (!preg_match('/^[A-Z2-7]{32}$/', $secret)) {
+        if (!preg_match('/^[A-Z2-7]{32}$/D', $secret)) {
             throw new InvalidArgumentException('Secret 2FA tidak valid');
         }
         $pdo = Database::app();
@@ -199,7 +199,7 @@ final class TotpService
     private static function consumeBackupCode(int $userId, string $input): bool
     {
         $normalized = strtoupper(preg_replace('/[\s-]+/', '', $input) ?? '');
-        if (!preg_match('/^[' . self::BACKUP_ALPHABET . ']{10}$/', $normalized)) {
+        if (!preg_match('/^[' . self::BACKUP_ALPHABET . ']{10}$/D', $normalized)) {
             return false;
         }
         $stmt = Database::app()->prepare(

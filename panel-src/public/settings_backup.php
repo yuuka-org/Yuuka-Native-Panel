@@ -128,7 +128,7 @@ foreach ($backups as $b) {
     }
 }
 // Backblaze B2: region yang dipakai untuk tanda tangan diambil dari endpoint.
-$b2Region = preg_match('#^https?://s3\.([a-z0-9-]+)\.backblazeb2\.com/?$#', $cloudConfig['endpoint'], $m) ? $m[1] : '';
+$b2Region = preg_match('#^https?://s3\.([a-z0-9-]+)\.backblazeb2\.com/?$#D', $cloudConfig['endpoint'], $m) ? $m[1] : '';
 $gdriveConfig = CloudBackupService::gdriveConfig();
 $schedules = BackupScheduleService::listAll();
 $scheduleWebsites = NginxService::listWebsites();

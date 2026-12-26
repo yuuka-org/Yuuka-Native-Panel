@@ -494,7 +494,7 @@ final class NginxService
         if (!Validator::urlPathPrefix($pathPrefix)) {
             throw new InvalidArgumentException('Path tidak valid (harus diawali "/")');
         }
-        if (!preg_match('/^[a-zA-Z0-9_.-]{3,64}$/', $username)) {
+        if (!preg_match('/^[a-zA-Z0-9_.-]{3,64}$/D', $username)) {
             throw new InvalidArgumentException('Username tidak valid');
         }
         if (strlen($password) < 4 || strlen($password) > 255) {
@@ -774,7 +774,7 @@ final class NginxService
         if (basename($root) === 'public') {
             $root = dirname($root);
         }
-        if (dirname($root) === '/var/www' && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/', basename($root))) {
+        if (dirname($root) === '/var/www' && preg_match('/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/D', basename($root))) {
             return basename($root);
         }
         return (string) $site['domain'];

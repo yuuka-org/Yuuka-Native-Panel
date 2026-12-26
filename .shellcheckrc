@@ -1,0 +1,2 @@
+# SC2076: pola [[ " ${arr[*]} " =~ " ${x} " ]] memang pencocokan literal (anggota array).
+disable=SC2076
