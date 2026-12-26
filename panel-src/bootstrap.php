@@ -102,6 +102,12 @@ foreach (glob(APP_PATH . '/app/scripts/*.php') as $scriptFile) {
 
 date_default_timezone_set('UTC');
 
+// Endpoint mesin-ke-mesin (public/webhook.php): tanpa sesi/cookie sama
+// sekali - autentikasinya tanda tangan HMAC per request, bukan login.
+if (defined('PANEL_STATELESS')) {
+    return;
+}
+
 // ---------------------------------------------------------------------------
 // Secure session configuration
 // ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ berbasis PHP native + Bootstrap 5 — tanpa Docker, tanpa Apache.
 3. [Mode Deployment & Cloudflare Tunnel](Cloudflare-Tunnel.md) — direct/tunnel/hybrid, cara kerja token, systemd unit
 4. [Model Keamanan](Keamanan.md) — isolasi proses, privilege bridge, whitelist command, proteksi injeksi
 5. [RBAC & Role](RBAC.md) — 4 role, matriks permission lengkap
-6. [Fitur Panel](Fitur-Panel.md) — penjelasan tiap menu (Website, Node.js, Database, Domain, Cron, Backup, Log, Firewall & Fail2ban, dst)
+6. [Fitur Panel](Fitur-Panel.md) — penjelasan tiap menu (Website, Node.js, Auto Deploy webhook, Database, Domain, Cron, Backup, Log, Firewall & Fail2ban, dst)
 7. [Skema Database](Skema-Database.md) — seluruh tabel `server_panel` beserta relasinya
 8. [Referensi `panel-exec.sh`](Panel-Exec-Reference.md) — daftar lengkap subcommand privilege bridge
 9. [Konfigurasi (`.env` & State)](Konfigurasi.md) — semua environment variable dan file state installer

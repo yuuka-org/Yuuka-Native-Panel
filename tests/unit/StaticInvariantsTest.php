@@ -128,6 +128,13 @@ final class StaticInvariantsTest extends TestCase
         $bad = [];
         foreach (self::phpFiles('public') as $file => $src) {
             $handlesPost = preg_match("/REQUEST_METHOD'\]\s*===\s*'POST'|\\\$_POST\[|php:\/\/input/", $src);
+            if ($file === 'public/webhook.php') {
+                // Mesin-ke-mesin tanpa sesi: bukti pengirim adalah HMAC/token
+                // per webhook, bukan token CSRF.
+                self::assertStringContainsString("define('PANEL_STATELESS', true)", $src);
+                self::assertStringContainsString('WebhookService::handle(', $src);
+                continue;
+            }
             if ($handlesPost && !str_contains($src, 'Csrf::validateRequest()')) {
                 $bad[] = $file;
             }

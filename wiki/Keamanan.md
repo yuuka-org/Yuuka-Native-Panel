@@ -169,6 +169,41 @@ Setiap pemanggilan punya batas waktu nyata (`$timeoutSeconds`, maks 3600):
   (backup/restore, dump database, kompres/ekstrak, salin, git clone) diberi
   batas sampai 600-3600 detik supaya tetap selesai di belakang.
 
+## Webhook auto-deploy
+
+`/webhook` adalah satu-satunya endpoint panel yang bisa dipanggil tanpa
+login (server git tidak bisa login atau mengisi Basic Auth):
+
+- **Nginx** melepas `auth_basic` hanya untuk `location = /webhook` dan
+  `location = /webhook.php` (exact match, dicek dengan nginx sungguhan:
+  `/webhookx`, `/webhook/`, `/Webhook` tetap 401). Body dibatasi 6 MB di
+  Nginx dan 5 MB di PHP.
+- **Tanpa sesi**: `PANEL_STATELESS` membuat `bootstrap.php` berhenti sebelum
+  `session_start()`, jadi tidak ada cookie dan tidak ada sesi yang bisa
+  ditunggangi. Karena itu juga tanpa CSRF; buktinya tanda tangan.
+- **Verifikasi**: HMAC-SHA256 atas body mentah (`X-Hub-Signature-256`,
+  `X-Gitea-Signature`/`X-Forgejo-Signature`/`X-Gogs-Signature`,
+  Bitbucket `X-Hub-Signature: sha256=`) atau token (`X-Gitlab-Token`,
+  `X-Yuuka-Token`), semua dengan `hash_equals`. Semua header yang dikenal
+  dan ada harus valid, minimal satu harus ada. SHA-1 tidak diterima. Secret
+  tidak pernah diterima lewat query string (akan tercatat di log akses).
+  Secret per webhook, 192 bit acak, terenkripsi di DB.
+- **Payload tidak pernah jadi perintah**: yang dipakai hanya nama branch
+  (dibandingkan dengan branch yang dipantau) dan commit (hex saja, untuk
+  riwayat). Pull selalu dari remote & branch yang sudah ada di repo server,
+  jadi pengirim dengan secret yang benar pun paling jauh hanya memicu
+  `git pull --ff-only` / redeploy yang sama dengan tombol panel, lewat
+  `Executor` dan `panel-exec.sh` yang sama (user `www-data` / `nodeapps`).
+- `public_id` hanya penunjuk: ID tak dikenal, target terhapus, dan
+  webhook yang dihapus semuanya `404` tanpa menulis ke DB. Maks. 30
+  kiriman/menit per webhook (`429`), riwayat 50 baris, satu deploy per
+  webhook (`GET_LOCK`).
+- Kiriman dengan tanda tangan salah dicatat di riwayat (`rejected`) tetapi
+  **tidak** ke `auth-fail.log` Fail2ban: secret yang salah ketik di GitHub
+  tidak boleh membuat IP GitHub di-ban.
+- Tanpa HTTPS, token GitLab / `X-Yuuka-Token` terkirim apa adanya (UI
+  memperingatkan); HMAC tidak membocorkan secret.
+
 ## Content-Security-Policy & aset self-hosted
 
 Setiap respons panel membawa header (dikirim dari PHP, `app/helpers/csp.php`,

@@ -1041,6 +1041,7 @@ final class NodeService
         $pdo = Database::app();
         $pdo->prepare('DELETE FROM domains WHERE nodejs_app_id = :id')->execute(['id' => $id]);
         $pdo->prepare('DELETE FROM nodejs_apps WHERE id = :id')->execute(['id' => $id]);
+        WebhookService::deleteForTarget('nodejs', $id);
 
         ActivityLog::record($userId, 'nodejs.delete', "Aplikasi dihapus: {$app['app_name']} (files_removed=" . ($deleteFiles ? 'yes' : 'no') . ')');
     }

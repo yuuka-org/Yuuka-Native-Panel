@@ -200,6 +200,112 @@ test('2FA: aktifkan, login wajib kode, kode yang sudah dipakai ditolak', async (
   await ctx.close();
 });
 
+test('webhook auto-deploy: hanya kiriman bertanda tangan yang men-deploy', async () => {
+  const fx = JSON.parse(fs.readFileSync(path.join(WORK, 'fixtures.json'), 'utf8'));
+  const commits = (name) => Number(fs.readFileSync(path.join(WORK, 'mock-git', name), 'utf8'));
+  const { ctx, page, problems } = await session();
+  page.on('dialog', (d) => d.accept());
+  await login(page, 'it_admin');
+
+  const enable = async (url) => {
+    await page.goto(url);
+    await Promise.all([page.waitForLoadState('load'), page.click('button:has-text("Aktifkan Webhook")')]);
+    const secret = await page.inputValue('#webhookSecret');
+    const u = new URL(await page.inputValue('#webhookUrl'));
+    assert.match(secret, /^[a-f0-9]{48}$/);
+    assert.equal(u.pathname, '/webhook');
+    return { secret, hookUrl: `${BASE}${u.pathname}${u.search}` };
+  };
+  const sign = (body, secret) => 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+  // Badan respons dibaca sampai habis: di php -S (tanpa fastcgi_finish_request)
+  // itu baru terjadi setelah git pull selesai, jadi penghitung commit sudah final.
+  const send = async (hookUrl, body, headers) => {
+    const res = await fetch(hookUrl, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body });
+    const text = await res.text();
+    return { status: res.status, headers: res.headers, body: JSON.parse(text) };
+  };
+  const github = (hookUrl, secret, ref = 'refs/heads/main', event = 'push') => {
+    const body = JSON.stringify({ ref, after: 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0' });
+    return send(hookUrl, body, { 'x-github-event': event, 'x-hub-signature-256': sign(body, secret) });
+  };
+
+  // --- Website dengan repo git
+  const site = `${BASE}/website_autodeploy?id=${fx.website_git}`;
+  let { secret, hookUrl } = await enable(site);
+  await page.reload();
+  assert.equal(await page.locator('#webhookSecret').count(), 0, 'secret hanya ditampilkan sekali');
+
+  const start = commits('it-hook.test');
+  let r = await github(hookUrl, secret, '', 'ping');
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('set-cookie'), null, 'webhook tidak boleh membuat sesi');
+  assert.equal((await github(hookUrl, 'secret-salah')).status, 401);
+  assert.equal((await send(hookUrl, '{"ref":"refs/heads/main"}', { 'x-github-event': 'push' })).status, 401, 'tanpa tanda tangan');
+  assert.equal((await send(`${hookUrl}&token=${secret}`, '{}', {})).status, 401, 'secret di query string tidak diterima');
+  assert.equal((await send(hookUrl, '{}', { 'x-hub-signature': sign('{}', secret).replace('sha256=', 'sha1=') })).status, 401, 'SHA-1 tidak diterima');
+  r = await github(hookUrl, secret, 'refs/heads/dev');
+  assert.equal(r.status, 202);
+  assert.equal(r.body.status, 'ignored');
+  assert.equal((await github(hookUrl, secret, 'refs/tags/v1.0')).status, 202);
+  assert.equal(commits('it-hook.test'), start, 'branch lain / tag tidak men-deploy');
+
+  r = await github(hookUrl, secret);
+  assert.equal(r.status, 202);
+  assert.equal(r.body.status, 'accepted');
+  assert.equal(commits('it-hook.test'), start + 1, 'push ke main menjalankan git pull');
+  r = await send(hookUrl, JSON.stringify({ ref: 'refs/heads/main' }), { 'x-gitlab-event': 'Push Hook', 'x-gitlab-token': secret });
+  assert.equal(r.status, 202);
+  assert.equal(commits('it-hook.test'), start + 2, 'token GitLab');
+
+  await page.reload();
+  const history = await page.locator('table').innerText();
+  for (const s of ['success', 'rejected', 'ignored', 'ping']) assert.match(history, new RegExp(s), `riwayat memuat ${s}`);
+  await shot(page, 'webhook-website');
+
+  // Secret baru: yang lama langsung ditolak.
+  await Promise.all([page.waitForLoadState('load'), page.click('button:has-text("Buat Secret Baru")')]);
+  const fresh = await page.inputValue('#webhookSecret');
+  assert.notEqual(fresh, secret);
+  assert.equal((await github(hookUrl, secret)).status, 401, 'secret lama ditolak');
+  assert.equal((await github(hookUrl, fresh)).status, 202);
+
+  // Dijeda: diterima tapi tidak men-deploy.
+  await page.uncheck('#webhookEnabled');
+  await Promise.all([page.waitForLoadState('load'), page.click('form:has(#webhookEnabled) button')]);
+  const paused = commits('it-hook.test');
+  assert.equal((await github(hookUrl, fresh)).body.status, 'ignored');
+  assert.equal(commits('it-hook.test'), paused);
+
+  // Viewer bisa melihat, tidak bisa mengelola.
+  const viewer = await session();
+  await login(viewer.page, 'it_viewer');
+  await viewer.page.goto(site);
+  assert.equal(await viewer.page.locator('button:has-text("Hapus Webhook")').count(), 0);
+  await viewer.ctx.close();
+
+  // Hapus: URL langsung 404.
+  await Promise.all([page.waitForLoadState('load'), page.click('button:has-text("Hapus Webhook")')]);
+  assert.equal((await github(hookUrl, fresh)).status, 404);
+
+  // --- Website tanpa repo git: ditolak jelas, tidak ada pull.
+  ({ secret, hookUrl } = await enable(`${BASE}/website_autodeploy?id=${fx.website_nogit}`));
+  r = await github(hookUrl, secret);
+  assert.equal(r.status, 409);
+
+  // --- Aplikasi Node.js: pull + build/restart background lewat jalur yang sama dengan tombol Git Pull.
+  ({ secret, hookUrl } = await enable(`${BASE}/nodejs_autodeploy?id=${fx.nodejs_git}`));
+  const appStart = commits('it-hookapp');
+  r = await github(hookUrl, secret);
+  assert.equal(r.status, 202);
+  assert.equal(commits('it-hookapp'), appStart + 1);
+  await page.reload();
+  assert.match(await page.locator('table').innerText(), /success/);
+  await shot(page, 'webhook-nodejs');
+
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
 test('logout mengakhiri sesi', async () => {
   const { ctx, page } = await session();
   await login(page, 'it_admin');

@@ -971,6 +971,7 @@ final class NginxService
         $pdo = Database::app();
         $pdo->prepare('DELETE FROM domains WHERE website_id = :id')->execute(['id' => $id]);
         $pdo->prepare('DELETE FROM websites WHERE id = :id')->execute(['id' => $id]);
+        WebhookService::deleteForTarget('website', $id);
 
         ActivityLog::record($userId, 'website.delete', "Website dihapus: {$site['domain']} (files_removed=" . ($deleteFiles ? 'yes' : 'no') . ')');
     }

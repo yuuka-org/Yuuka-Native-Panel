@@ -105,12 +105,32 @@ foreach ([["it_admin","admin"],["it_operator","operator"],["it_viewer","viewer"]
         var_export($u,true), var_export($u."@example.test",true), var_export(password_hash("Uji-".$u."-123!", PASSWORD_BCRYPT),true), var_export($r,true));
 }' | "${MYSQL[@]}" "$DB_NAME"
 
+log "Website & aplikasi uji untuk webhook"
+# it-hook.test & it-hookapp = repo git tiruan (lihat mock-exec.sh),
+# it-nogit.test = bukan repo.
+"${MYSQL[@]}" "$DB_NAME" <<'SQL'
+INSERT INTO websites (domain, php_version, document_root, nginx_conf_name) VALUES
+    ('it-hook.test', '8.3', '/var/www/it-hook.test/public', 'it-hook.test'),
+    ('it-nogit.test', '8.3', '/var/www/it-nogit.test/public', 'it-nogit.test');
+INSERT INTO nodejs_apps (app_name, pm2_name, project_path, node_version, port)
+    VALUES ('it-hookapp', 'it-hookapp', '/home/nodeapps/it-hookapp', '22', 3999);
+SQL
+rm -rf "${WORK}/mock-git" && mkdir -p "${WORK}/mock-git"
+echo 1 > "${WORK}/mock-git/it-hook.test"
+echo 1 > "${WORK}/mock-git/it-hookapp"
+"${MYSQL[@]}" -N "$DB_NAME" -e "SELECT JSON_OBJECT(
+    'website_git', (SELECT id FROM websites WHERE domain = 'it-hook.test'),
+    'website_nogit', (SELECT id FROM websites WHERE domain = 'it-nogit.test'),
+    'nodejs_git', (SELECT id FROM nodejs_apps WHERE app_name = 'it-hookapp'))" > "${WORK}/fixtures.json"
+
 log "Server http://127.0.0.1:${PORT}"
 : > "${WORK}/mock-exec.log"
 (
     cd "$WORK"
     export PATH="${ROOT}/tests/fixtures/bin:${PATH}"
-    export YUUKA_PANEL_ROOT="${WORK}/panel" YUUKA_MOCK_LOG="${WORK}/mock-exec.log"
+    export YUUKA_PANEL_ROOT="${WORK}/panel" YUUKA_MOCK_LOG="${WORK}/mock-exec.log" YUUKA_MOCK_GIT="${WORK}/mock-git"
+    # Beberapa worker: tes antrian webhook butuh dua request sekaligus.
+    export PHP_CLI_SERVER_WORKERS=4
     setsid php -d variables_order=EGPCS -S "127.0.0.1:${PORT}" "${HERE}/router.php" > "${WORK}/php-server.log" 2>&1 &
     echo $! > "${WORK}/php-server.pid"
 )

@@ -284,6 +284,33 @@ murni informasional — lihat
 | `last_status` | ENUM `healthy`/`unhealthy`/`timeout`/`connection_refused`/`unknown` |
 | `last_status_code`, `last_response_ms`, `last_checked_at`, `failure_count` | |
 
+## `git_webhooks`
+
+Satu webhook auto-deploy per website / aplikasi
+(`UNIQUE (target_type, target_id)`) — lihat
+[Fitur Panel § Auto Deploy](Fitur-Panel.md#auto-deploy-webhook-git).
+Target polimorfik, jadi tanpa FK: `WebhookService::deleteForTarget()`
+dipanggil dari `NginxService::deleteWebsite()` / `NodeService::deleteApp()`.
+
+| Kolom | Keterangan |
+|---|---|
+| `target_type`, `target_id` | `website` → `websites.id`, `nodejs` → `nodejs_apps.id` (termasuk Python/Go/Bun) |
+| `public_id` | 32 hex acak, bagian URL `/webhook?id=`; bukan rahasia, UNIQUE |
+| `secret_enc` | Secret HMAC/token, AES-256-GCM `EnvService::encrypt()` (perlu dibaca ulang untuk menghitung HMAC, jadi bukan hash) |
+| `branch` | Branch yang dipantau; `NULL` = branch yang sedang di-checkout |
+| `enabled` | `0` = dijeda |
+| `rerun_requested` | Push masuk saat deploy berjalan: jalankan sekali lagi sesudahnya |
+| `last_delivery_at`, `last_status` | Ringkasan untuk UI |
+
+## `git_webhook_deliveries`
+
+Riwayat kiriman, dipangkas ke 50 baris terakhir per webhook setiap ada
+kiriman baru. FK `webhook_id` → `git_webhooks.id` `ON DELETE CASCADE`.
+Kolom: `received_at`, `ip_address` (`internal` untuk deploy ulang dari
+antrian), `provider` (github/gitlab/gitea/bitbucket/generic), `event`,
+`ref`, `commit_after`, `status`, `message` (maks. 500 karakter, kredensial
+URL disamarkan), `duration_ms`.
+
 ## `settings`
 
 Key/value sederhana (`SettingsService`) — kunci yang boleh ditulis dibatasi

@@ -226,6 +226,8 @@ sendiri:
     `location` regex (`^<path-escaped>.*\.(ext1|ext2)$ { deny all; }`).
     Path di-escape (`preg_quote`) sebelum disisipkan ke regex Nginx supaya
     karakter seperti `.` di path tidak berlaku sebagai wildcard.
+- **Auto Deploy** (`website_autodeploy.php`) — webhook git: setiap push
+  menjalankan Git Pull otomatis. Lihat [Auto Deploy (Webhook Git)](#auto-deploy-webhook-git).
 - **Default Index**, **URL Rewrite**, **Redirect**, **Traffic Control**,
   **Hotlink Protection**, **Reverse Proxy** — lihat penjelasan masing-
   masing di bawah. Kecuali Redirect dan Reverse Proxy, semuanya kolom
@@ -380,7 +382,7 @@ kembali** dan deploy-nya berjalan sebagai unit systemd sementara
 | Aksi | Halaman |
 |---|---|
 | Tambah Aplikasi (termasuk clone Git + build pertama) | daftar Node.js / Python / Go / Bun |
-| Git Pull (kalau ada commit baru) | daftar aplikasi |
+| Git Pull (kalau ada commit baru) | daftar aplikasi, atau otomatis lewat [webhook](#auto-deploy-webhook-git) |
 | Simpan & Redeploy | Settings > Umum |
 | Terapkan & Restart | Environment, Worker |
 
@@ -453,7 +455,7 @@ Klik ikon gear di baris aplikasi membuka **modal berisi iframe**, bukan
 navigasi ke halaman baru — pola yang sama dengan "Open in Terminal" di
 File Manager. Halaman aslinya (`nodejs_settings.php`, `nodejs_domains.php`,
 `nodejs_env.php`, `nodejs_logs.php`, `nodejs_health.php`,
-`nodejs_backup.php`) tetap ada sebagai file terpisah dan tetap bisa diakses
+`nodejs_autodeploy.php`, `nodejs_backup.php`) tetap ada sebagai file terpisah dan tetap bisa diakses
 langsung (mode non-popup, misal lewat bookmark) — saat dibuka dengan
 `?embed=1` (dari dalam iframe), halaman merender versi ringkas: tanpa
 sidebar/topbar panel (`partials/embed_header.php`/`embed_footer.php`), dan
@@ -622,6 +624,54 @@ Deploy selama runtime-nya belum terpasang.
 Keduanya selalu 1 proses fork. **Terminal** mengenali project Go
 (`go.mod`) / Bun (`bun.lock`, `bunfig.toml`) di prompt; cache Go/Bun di
 sandbox ada di `/tmp`.
+
+## Auto Deploy (Webhook Git)
+
+Tab **Auto Deploy** di Settings Website (`website_autodeploy.php`) dan
+Settings aplikasi Node.js / Python / Go / Bun (`nodejs_autodeploy.php`).
+Setelah diaktifkan, server git memanggil `https://<panel>/webhook?id=<id>`
+setiap ada push, dan panel menjalankan **Git Pull yang sama dengan
+tombolnya**:
+
+- Website: `git pull --ff-only` di folder situs.
+- Aplikasi: git pull, lalu (kalau ada commit baru) build & restart di
+  background seperti [Deploy di background](#deploy-di-background). Aplikasi
+  yang sedang di-Stop tidak di-restart. Kalau deploy lain masih berjalan,
+  webhook menunggu sampai selesai (maks. 15 menit).
+
+| Server git | Pasang di | Isi |
+|---|---|---|
+| GitHub | Settings → Webhooks → Add webhook | Payload URL, Content type `application/json`, Secret, *Just the push event* |
+| GitLab | Settings → Webhooks | URL, *Secret token*, *Push events* |
+| Gitea / Forgejo | Settings → Webhooks → Add webhook (Gitea) | Target URL, POST, `application/json`, Secret, *Push events* |
+| Bitbucket Cloud | Repository settings → Webhooks | URL, Secret, *Repository push* |
+| CI / skrip | — | `curl -fsS -X POST -H "X-Yuuka-Token: <secret>" -d '{"ref":"refs/heads/main"}' '<url>'` |
+
+- **Secret** dibuat panel (48 hex) dan **hanya ditampilkan sekali**. *Buat
+  Secret Baru* mengganti secret (yang lama langsung ditolak), URL tetap.
+- **Branch yang dipantau**: kosong = branch yang sedang di-checkout di
+  server. Push ke branch lain, push tag, dan penghapusan branch diabaikan
+  (tercatat sebagai `ignored`).
+- **Dijeda** (switch Aktif dimatikan): kiriman tetap diverifikasi dan
+  dicatat, tapi tidak men-deploy. **Hapus Webhook**: URL langsung 404.
+  Webhook ikut terhapus saat website/aplikasinya dihapus.
+- **Antrian**: satu deploy per webhook pada satu waktu. Push yang masuk saat
+  deploy berjalan dicatat `queued` dan dijalankan **sekali** lagi setelah
+  deploy itu selesai (beberapa push beruntun digabung), jadi commit terakhir
+  selalu ter-deploy.
+- Server git hanya menunggu ~10 detik: panel membalas `202` dulu
+  (`fastcgi_finish_request`), git pull & build berjalan sesudahnya.
+- **Riwayat kiriman** (50 terakhir): waktu, provider + IP, ref, commit,
+  status (`success`, `failed`, `running`, `queued`, `ignored`, `rejected`,
+  `ping`), keterangan, durasi. Kredensial di URL repo (`https://user:token@`)
+  disamarkan dari pesan error.
+- RBAC: lihat = `website.view` / `nodejs.view`; aktifkan, ubah, hapus =
+  `website.create` / `nodejs.control` (sama dengan tombol Git Pull).
+
+Kode respons: `200` ping, `202` diterima/diabaikan/antri, `401` tanda
+tangan salah, `404` webhook tidak ada, `405` bukan POST, `409` folder belum
+repo git, `413` payload > 5 MB, `429` lebih dari 30 kiriman/menit. Detail
+keamanannya di [Model Keamanan](Keamanan.md#webhook-auto-deploy).
 
 ## App Installer
 

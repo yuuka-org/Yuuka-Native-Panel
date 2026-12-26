@@ -529,6 +529,25 @@ ${https_redirect_guard}        # Extension-less URLs: /nodejs serves nodejs.php 
         fastcgi_read_timeout 3600;
     }
 
+    # Webhook auto-deploy (public/webhook.php): server git (GitHub, GitLab,
+    # ...) tidak bisa mengisi Basic Auth panel, jadi auth_basic dilepas di
+    # SINI SAJA - setiap request dibuktikan sendiri dengan HMAC/token per
+    # webhook. Exact match, jadi menang dari location / dan .php\$ di
+    # bawah; /webhook (URL yang ditampilkan panel) di-rewrite ke sini
+    # sebelum fase akses, sehingga auth_basic off yang berlaku.
+    location = /webhook {
+        auth_basic off;
+        rewrite ^ /webhook.php last;
+    }
+    location = /webhook.php {
+        auth_basic off;
+        client_max_body_size 6m;
+        include snippets/fastcgi-php.conf;
+        fastcgi_pass unix:${PANEL_POOL_SOCK};
+        fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
+        fastcgi_read_timeout 60;
+    }
+
     location ~ \.php\$ {
         include snippets/fastcgi-php.conf;
         fastcgi_pass unix:${PANEL_POOL_SOCK};

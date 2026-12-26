@@ -594,3 +594,27 @@ Menemukan bug atau kejanggalan lain yang belum ada di sini? Lihat
 [cara melapor lewat GitHub Issues](../README.md#8-menemukan-bug-atau-kejanggalan)
 di README — sertakan info yang diminta di situ supaya lebih cepat
 ditelusuri.
+
+## Webhook auto-deploy tidak men-deploy
+
+Buka tab **Auto Deploy** website/aplikasi itu dan lihat **Riwayat
+kiriman**, lalu cocokkan dengan halaman *Recent Deliveries* di server git:
+
+- **Tidak ada baris sama sekali**: kiriman tidak sampai ke panel. Server git
+  harus bisa menjangkau domain panel dari internet (panel di belakang
+  Cloudflare Tunnel / firewall tetap bisa, asal domain panelnya publik).
+  `404` = URL/ID salah atau webhook sudah dihapus. Respons `401` dengan
+  halaman HTML (bukan JSON) berarti vhost panel belum punya lokasi
+  `/webhook` — jalankan `sudo yp repair panel` (atau `update.sh`).
+- **`rejected`**: secret salah. GitHub/Gitea/Bitbucket: kolom *Secret*;
+  GitLab: *Secret token*. Kalau ragu, *Buat Secret Baru* lalu tempel ulang.
+- **`ignored` "Push ke branch X"**: isi *Branch yang dipantau* dengan branch
+  yang Anda push, atau checkout branch itu di server.
+- **`ignored` "Bukan event push"**: centang event *push* saja di server git.
+- **`failed`**: pesan yang sama dengan tombol Git Pull, mis. ada perubahan
+  lokal di server atau branch divergen (`--ff-only` tidak pernah merge
+  otomatis). Untuk aplikasi, build yang gagal terlihat di kartu deploy di
+  Settings > Umum.
+- **`409` "Folder belum berupa repo git"**: clone repo dulu.
+- **`429`**: lebih dari 30 kiriman per menit; tunggu sebentar.
+

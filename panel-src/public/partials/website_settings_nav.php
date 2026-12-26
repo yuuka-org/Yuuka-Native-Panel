@@ -21,6 +21,7 @@ $websiteTabs = [
     'traffic_control' => ['/website_traffic_control', 'Traffic Control', 'bi-speedometer2'],
     'hotlink' => ['/website_hotlink', 'Hotlink Protection', 'bi-link-45deg'],
     'reverse_proxy' => ['/website_reverse_proxy', 'Reverse Proxy', 'bi-arrow-left-right'],
+    'autodeploy' => ['/website_autodeploy', 'Auto Deploy', 'bi-rocket-takeoff'],
     'response_log' => ['/website_response_log', 'Response Log', 'bi-file-text'],
     'traffic' => ['/website_traffic', 'Traffic Analysis', 'bi-graph-up'],
     'backup' => ['/website_backup', 'Backup', 'bi-cloud-arrow-down'],
