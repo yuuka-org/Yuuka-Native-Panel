@@ -114,6 +114,8 @@ INSERT INTO websites (domain, php_version, document_root, nginx_conf_name) VALUE
     ('it-nogit.test', '8.3', '/var/www/it-nogit.test/public', 'it-nogit.test');
 INSERT INTO nodejs_apps (app_name, pm2_name, project_path, node_version, port)
     VALUES ('it-hookapp', 'it-hookapp', '/home/nodeapps/it-hookapp', '22', 3999);
+INSERT INTO domains (domain, type, nodejs_app_id)
+    VALUES ('it-hookapp.test', 'nodejs', (SELECT id FROM nodejs_apps WHERE app_name = 'it-hookapp'));
 SQL
 rm -rf "${WORK}/mock-git" && mkdir -p "${WORK}/mock-git"
 echo 1 > "${WORK}/mock-git/it-hook.test"

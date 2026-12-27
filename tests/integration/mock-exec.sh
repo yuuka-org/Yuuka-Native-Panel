@@ -11,11 +11,20 @@
 # File $YUUKA_MOCK_GIT/.slow membuat git-pull makan 3 detik (tes antrian).
 echo "$(date +%T) $*" >> "${YUUKA_MOCK_LOG:-/dev/null}"
 git_state="${YUUKA_MOCK_GIT:-/nonexistent}"
+# Isi stdin operasi tulis disimpan (dicek tes): mock-stdin/<op>-<arg1>.
+case "$1" in
+    nginx-write-config|pm2-deploy|pm2-deploy-start)
+        if [[ -n "${YUUKA_MOCK_LOG:-}" ]]; then
+            mkdir -p "$(dirname "$YUUKA_MOCK_LOG")/mock-stdin"
+            cat > "$(dirname "$YUUKA_MOCK_LOG")/mock-stdin/$1-$2"
+        fi ;;
+esac
 mock_hash() { printf 'yuuka-%s' "$1" | sha1sum | cut -c1-40; }
 mock_head() { cat "${git_state}/$1"; }
 mock_up() { if [[ -f "${git_state}/$1.up" ]]; then cat "${git_state}/$1.up"; else mock_head "$1"; fi; }
 case "$1" in
     pm2-jlist|pm2-list-raw) echo '[]' ;;
+    port-check) echo free ;;
     git-status-website|git-status-nodeapp)
         if [[ -f "${git_state}/$2" ]]; then
             printf 'is_git\tyes\0branch\tmain\0commit\t%s\0message\tmock\0date\tbaru saja\0remote\thttps://example.invalid/repo.git\0' "$(mock_hash "$(mock_head "$2")" | cut -c1-7)"

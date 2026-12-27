@@ -46,6 +46,10 @@ require APP_PATH . '/app/config/database.php';
 foreach (glob(APP_PATH . '/app/helpers/*.php') as $helperFile) {
     require $helperFile;
 }
+// Pembangun konfigurasi (ecosystem PM2, vhost Nginx, ...) - dimuat panel di bootstrap.php.
+foreach (glob(APP_PATH . '/app/scripts/*.php') as $scriptFile) {
+    require_once $scriptFile;
+}
 
 // Executor memanggil `sudo -n <script> ...`: sudo tiruan di PATH cukup
 // membuang "-n" lalu exec script - logika Executor diuji tanpa root.

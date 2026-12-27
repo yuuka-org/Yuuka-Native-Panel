@@ -97,7 +97,8 @@ function nodejs_build_ecosystem_config(
     string $nodeEnv,
     array $env,
     array $extraApps = [],
-    string $runtime = 'node'
+    string $runtime = 'node',
+    ?int $bridgePort = null
 ): string {
     $envPayload = $env;
     $envPayload['NODE_ENV'] = $nodeEnv;
@@ -108,13 +109,27 @@ function nodejs_build_ecosystem_config(
     foreach ($extraApps as $extra) {
         $apps[] = $extra;
     }
-    if ($runtime !== 'node') {
-        $port = (string) ($env['PORT'] ?? '');
-        $apps = array_map(static fn (array $a): array => match ($runtime) {
-            'python' => nodejs_python_entry($a, $cwd, $port),
-            'go' => nodejs_go_entry($a, $cwd, $port),
-            'bun' => nodejs_bun_entry($a, $cwd, $port),
-        }, $apps);
+    $toRuntime = static fn (array $a, string $port): array => match ($runtime) {
+        'python' => nodejs_python_entry($a, $cwd, $port),
+        'go' => nodejs_go_entry($a, $cwd, $port),
+        'bun' => nodejs_bun_entry($a, $cwd, $port),
+        default => $a,
+    };
+    $port = (string) ($env['PORT'] ?? '');
+    $apps = array_map(static fn (array $a): array => $toRuntime($a, $port), $apps);
+
+    // Deploy tanpa jeda: entri app utama yang sama persis, hanya PORT-nya
+    // port cadangan. Bukan bagian dari `apps` (PM2 mengabaikan kunci lain);
+    // panel-exec.sh menjalankannya sebagai "<app>__zd" selama deploy saja.
+    // Log ke file yang sama dengan app utama (nama entri tetap $pm2Name).
+    $bridge = null;
+    if ($bridgePort !== null) {
+        $bridgeEnv = $envPayload;
+        $bridgeEnv['PORT'] = (string) $bridgePort;
+        $bridge = $toRuntime(nodejs_ecosystem_app_entry(
+            $pm2Name, $cwd, $script, $instances, $execMode, $autorestart, false, $maxMemoryRestart, $bridgeEnv
+        ), (string) $bridgePort);
+        $apps['bridge'] = $bridge;
     }
 
     // JSON_FORCE_OBJECT is NOT used (apps must stay an array) - an empty
@@ -125,8 +140,14 @@ function nodejs_build_ecosystem_config(
         }
     }
     unset($entry);
+    $config = ['apps' => $apps];
+    if (isset($apps['bridge'])) {
+        $config['yuukaBridge'] = $apps['bridge'];
+        unset($config['apps']['bridge']);
+        $config['apps'] = array_values($config['apps']);
+    }
 
-    $json = json_encode(['apps' => $apps], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $json = json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     return "// Digenerate oleh Yuuka Panel dari database - perubahan manual di file ini\n"
         . "// akan tertimpa. Kelola env di tab Environment dan worker di tab Worker.\n"
         . "module.exports = {$json};\n";

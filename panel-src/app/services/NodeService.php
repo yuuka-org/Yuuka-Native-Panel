@@ -249,7 +249,8 @@ final class NodeService
 
         $unmanaged = [];
         foreach ($pm2Map as $name => $proc) {
-            if (!in_array($name, $seenPm2Names, true)) {
+            // "<app>__zd" = proses cadangan deploy tanpa jeda yang sedang berjalan.
+            if (!in_array($name, $seenPm2Names, true) && !self::isZdBridgeName((string) $name)) {
                 $unmanaged[] = $proc;
             }
         }
@@ -264,8 +265,9 @@ final class NodeService
         }
 
         $pdo = Database::app();
-        $sql = 'SELECT COUNT(*) FROM nodejs_apps WHERE port = :port';
-        $params = ['port' => $port];
+        // Port cadangan zero-downtime dan port API juga milik app tertentu.
+        $sql = 'SELECT COUNT(*) FROM nodejs_apps WHERE (port = :port OR zd_port = :port2 OR api_proxy_port = :port3)';
+        $params = ['port' => $port, 'port2' => $port, 'port3' => $port];
         if ($excludeAppId !== null) {
             $sql .= ' AND id != :id';
             $params['id'] = $excludeAppId;
@@ -337,6 +339,9 @@ final class NodeService
         $startError = self::startCommandError($runtime, $startCommand);
         if (!Validator::appName($appName)) {
             throw new InvalidArgumentException('Nama aplikasi tidak valid (huruf, angka, - dan _ saja)');
+        }
+        if (self::isZdBridgeName($appName)) {
+            throw new InvalidArgumentException('Nama aplikasi tidak boleh berakhiran "' . self::ZD_SUFFIX . '" (dipakai proses cadangan deploy tanpa jeda)');
         }
         if ($domain !== '' && !Validator::domain($domain)) {
             throw new InvalidArgumentException('Domain tidak valid');
@@ -599,7 +604,7 @@ final class NodeService
         }
 
         $siteName = "node-{$domain}";
-        $config = nginx_build_nodejs_proxy_config($domain, (int) $app['port'], false, self::proxyProfileOf($app), self::apiProxyPortOf($app));
+        $config = nginx_build_nodejs_proxy_config($domain, (int) $app['port'], false, self::proxyProfileOf($app), self::apiProxyPortOf($app), self::zdUpstreamOf($app));
         $write = nginx_write_config($siteName, $config);
         if (!$write['ok']) {
             throw new RuntimeException('Gagal menulis konfigurasi Nginx: ' . $write['output']);
@@ -670,7 +675,7 @@ final class NodeService
         }
 
         $siteName = "node-{$domain}";
-        $config = nginx_build_nodejs_proxy_config($domain, (int) $app['port'], $sslEnabled, self::proxyProfileOf($app), self::apiProxyPortOf($app));
+        $config = nginx_build_nodejs_proxy_config($domain, (int) $app['port'], $sslEnabled, self::proxyProfileOf($app), self::apiProxyPortOf($app), self::zdUpstreamOf($app));
         $write = nginx_write_config($siteName, $config);
         if (!$write['ok']) {
             throw new RuntimeException('Konfigurasi Nginx tidak valid: ' . $write['output']);
@@ -749,7 +754,8 @@ final class NodeService
             $domain = (string) $domainRow['domain'];
             $siteName = "node-{$domain}";
             $config = nginx_build_nodejs_proxy_config(
-                $domain, (int) $app['port'], (bool) $domainRow['ssl_enabled'], self::proxyProfileOf($app), self::apiProxyPortOf($app)
+                $domain, (int) $app['port'], (bool) $domainRow['ssl_enabled'], self::proxyProfileOf($app), self::apiProxyPortOf($app),
+                self::zdUpstreamOf($app)
             );
             $write = nginx_write_config($siteName, $config);
             if (!$write['ok']) {
@@ -801,6 +807,122 @@ final class NodeService
      * (EnvService), followed by every enabled worker (NodeWorkerService),
      * each inheriting that same env. Always regenerated from the database.
      */
+    public const ZD_SUFFIX = '__zd';
+    private const ZD_PORT_FIRST = 38000;
+    private const ZD_PORT_LAST = 38999;
+
+    public static function isZdBridgeName(string $pm2Name): bool
+    {
+        return str_ends_with($pm2Name, self::ZD_SUFFIX);
+    }
+
+    /** Port cadangan deploy tanpa jeda, null kalau tidak aktif. */
+    public static function zdPortOf(array $app): ?int
+    {
+        $port = (int) ($app['zd_port'] ?? 0);
+        return !empty($app['zero_downtime']) && Validator::port($port) && $port !== (int) $app['port'] ? $port : null;
+    }
+
+    /** Nama upstream Nginx untuk vhost app ini, null = proxy langsung ke port app. */
+    private static function zdUpstreamOf(array $app): ?string
+    {
+        return self::zdPortOf($app) !== null ? nginx_zd_upstream_name((string) $app['pm2_name']) : null;
+    }
+
+    private static function isZdBridgeRunning(array $app): bool
+    {
+        return array_key_exists($app['pm2_name'] . self::ZD_SUFFIX, nodejs_pm2_status_map());
+    }
+
+    /** Port pertama di rentang cadangan yang tidak dipakai app mana pun dan tidak sedang listen. */
+    private static function findFreeZdPort(): int
+    {
+        for ($port = self::ZD_PORT_FIRST; $port <= self::ZD_PORT_LAST; $port++) {
+            if (self::isPortAvailable($port)) {
+                return $port;
+            }
+        }
+        throw new RuntimeException('Tidak ada port cadangan kosong (' . self::ZD_PORT_FIRST . '-' . self::ZD_PORT_LAST . ')');
+    }
+
+    /**
+     * Deploy tanpa jeda on/off. Aktif: upstream Nginx dibuat lebih dulu
+     * (panel-exec nginx-zd-upstream, menunjuk port app), baru vhost semua
+     * domain + wildcard ditulis ulang memakainya. Nonaktif: kebalikannya.
+     * Tidak me-restart aplikasi; berlaku mulai deploy berikutnya.
+     */
+    public static function setZeroDowntime(int $id, bool $enabled, ?int $userId): void
+    {
+        $app = self::find($id);
+        if ($app === null) {
+            throw new InvalidArgumentException('Aplikasi tidak ditemukan');
+        }
+        if (self::isDeploying($app)) {
+            throw new InvalidArgumentException('Deploy aplikasi ini masih berjalan - tunggu sampai selesai');
+        }
+        if ($enabled === (self::zdPortOf($app) !== null)) {
+            return;
+        }
+        $pdo = Database::app();
+        $pm2Name = (string) $app['pm2_name'];
+        if ($enabled) {
+            $zdPort = self::findFreeZdPort();
+            $up = Executor::run('nginx-zd-upstream', [$pm2Name, (string) $app['port']], null, 60);
+            if (!$up['ok']) {
+                throw new RuntimeException('Gagal membuat upstream Nginx: ' . $up['output']);
+            }
+            $pdo->prepare('UPDATE nodejs_apps SET zero_downtime = 1, zd_port = :p WHERE id = :id')->execute(['p' => $zdPort, 'id' => $id]);
+            try {
+                self::rewriteAllVhosts($id);
+            } catch (RuntimeException $e) {
+                $pdo->prepare('UPDATE nodejs_apps SET zero_downtime = 0, zd_port = NULL WHERE id = :id')->execute(['id' => $id]);
+                try {
+                    self::rewriteAllVhosts($id);
+                } catch (RuntimeException) {
+                    // pesan error aslinya yang ditampilkan
+                }
+                Executor::run('nginx-zd-upstream', [$pm2Name, 'delete'], null, 60);
+                throw $e;
+            }
+            ActivityLog::record($userId, 'nodejs.zero_downtime', "Deploy tanpa jeda diaktifkan untuk {$app['app_name']} (port cadangan {$zdPort})");
+            return;
+        }
+
+        if (self::isZdBridgeRunning($app)) {
+            throw new InvalidArgumentException('Proses cadangan dari deploy sebelumnya masih melayani - deploy ulang aplikasi dulu sampai berhasil');
+        }
+        $pdo->prepare('UPDATE nodejs_apps SET zero_downtime = 0, zd_port = NULL WHERE id = :id')->execute(['id' => $id]);
+        try {
+            self::rewriteAllVhosts($id);
+        } catch (RuntimeException $e) {
+            $pdo->prepare('UPDATE nodejs_apps SET zero_downtime = 1, zd_port = :p WHERE id = :id')->execute(['p' => $app['zd_port'], 'id' => $id]);
+            throw $e;
+        }
+        $del = Executor::run('nginx-zd-upstream', [$pm2Name, 'delete'], null, 60);
+        if (!$del['ok']) {
+            throw new RuntimeException('Vhost sudah kembali ke port app, tapi upstream gagal dihapus: ' . $del['output']);
+        }
+        ActivityLog::record($userId, 'nodejs.zero_downtime', "Deploy tanpa jeda dinonaktifkan untuk {$app['app_name']}");
+    }
+
+    /** Semua vhost app: domain + slot wildcard (kalau aktif). */
+    private static function rewriteAllVhosts(int $appId): void
+    {
+        self::rewriteDomainVhosts($appId);
+        $app = self::find($appId);
+        if ($app !== null && !empty($app['wildcard_enabled']) && Validator::port((int) $app['wildcard_port'])) {
+            $siteName = "wildcard-node-{$app['app_name']}";
+            $write = nginx_write_config($siteName, nginx_build_nodejs_wildcard_proxy_config((int) $app['port'], (int) $app['wildcard_port'], self::zdUpstreamOf($app)));
+            if (!$write['ok']) {
+                throw new RuntimeException('Konfigurasi Nginx wildcard tidak valid: ' . $write['output']);
+            }
+            $enable = nginx_enable_site($siteName);
+            if (!$enable['ok']) {
+                throw new RuntimeException('Gagal memuat ulang Nginx (wildcard): ' . $enable['output']);
+            }
+        }
+    }
+
     public static function buildEcosystem(array $app): string
     {
         $env = EnvService::plainMapForApp((int) $app['id']);
@@ -810,7 +932,8 @@ final class NodeService
             (int) $app['instances'], $app['exec_mode'], (bool) $app['autorestart'],
             (bool) $app['watch'], $app['max_memory_restart'], $app['node_env'], $env,
             NodeWorkerService::ecosystemEntries($app, $env, (string) $app['node_env']),
-            self::runtimeOf($app)
+            self::runtimeOf($app),
+            self::zdPortOf($app)
         );
     }
 
@@ -900,7 +1023,7 @@ final class NodeService
         }
 
         $siteName = "wildcard-node-{$app['app_name']}";
-        $config = nginx_build_nodejs_wildcard_proxy_config((int) $app['port'], $port);
+        $config = nginx_build_nodejs_wildcard_proxy_config((int) $app['port'], $port, self::zdUpstreamOf($app));
         $write = nginx_write_config($siteName, $config);
         if (!$write['ok']) {
             throw new RuntimeException('Konfigurasi Nginx tidak valid: ' . $write['output']);
@@ -1047,6 +1170,9 @@ final class NodeService
             throw new InvalidArgumentException('Deploy aplikasi ini masih berjalan - tunggu sampai selesai sebelum menghapus');
         }
         nodejs_pm2_delete($app['pm2_name']);
+        if (self::isZdBridgeRunning($app)) {
+            nodejs_pm2_delete($app['pm2_name'] . self::ZD_SUFFIX);
+        }
         foreach (NodeWorkerService::listForApp($id) as $worker) {
             nodejs_pm2_delete((string) $worker['pm2_name']);
         }
@@ -1058,6 +1184,9 @@ final class NodeService
         }
         if ($app['wildcard_enabled']) {
             nginx_delete_site("wildcard-node-{$app['app_name']}");
+        }
+        if (!empty($app['zero_downtime'])) {
+            Executor::run('nginx-zd-upstream', [(string) $app['pm2_name'], 'delete'], null, 60);
         }
 
         if ($deleteFiles) {
@@ -1168,7 +1297,7 @@ final class NodeService
                 break;
             }
         }
-        if ($proc === null) {
+        if ($proc === null || self::isZdBridgeName($pm2Name)) {
             throw new InvalidArgumentException('Proses PM2 tidak ditemukan');
         }
 

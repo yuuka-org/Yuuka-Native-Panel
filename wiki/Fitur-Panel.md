@@ -665,10 +665,51 @@ webhook, dan rollback; pull tanpa commit baru tidak dicatat): waktu, sumber
 RBAC sama dengan Git Pull: lihat = `website.view` / `nodejs.view`,
 rollback = `website.create` / `nodejs.control`.
 
-Yang **belum** dilakukan: deploy tanpa jeda (zero-downtime). Build
-berjalan di folder proyek sementara versi lama tetap melayani, tetapi
-pergantian proses PM2 (`pm2 delete` + `pm2 start`) masih menyebabkan jeda
-singkat selama aplikasi start.
+### Deploy tanpa jeda (zero-downtime)
+
+Kartu **Deploy tanpa jeda** di tab Deploy aplikasi Node.js / Python / Go /
+Bun (nonaktif secara default). Tanpa ini setiap deploy menjalankan
+`pm2 delete` + `pm2 start`: pengunjung mendapat `502` selama aplikasi start
+(uji dengan app yang butuh 3 detik untuk start: 95% request gagal).
+
+Saat diaktifkan, panel memilih **port cadangan** (rentang 38000–38999, unik
+terhadap port app, port API dan port cadangan lain), membuat upstream Nginx
+`yuuka_zd_<app>` di `/etc/nginx/conf.d/yuuka-zd-<app>.conf` (menunjuk port
+app), lalu menulis ulang vhost semua domain + slot wildcard app itu supaya
+`proxy_pass http://yuuka_zd_<app>`. Tidak ada restart; berlaku mulai deploy
+berikutnya. Setiap deploy aplikasi yang sedang **online**:
+
+1. Build seperti biasa (versi lama tetap melayani).
+2. Versi baru dijalankan sebagai proses PM2 `<app>__zd` di port cadangan
+   (env `PORT` = port cadangan). Kalau gagal / crash / port tidak terbuka
+   dalam 90 detik → deploy **gagal** dan versi lama tidak disentuh sama
+   sekali (log 30 baris terakhir proses cadangan ada di log deploy).
+3. Upstream dialihkan ke port cadangan + `nginx reload` (graceful). Panel
+   menunggu koneksi ke proses lama habis (maks. 30 detik), jadi request
+   yang sedang berjalan — termasuk POST — tidak diputus.
+4. Proses utama (dan worker) di-delete + start seperti biasa, tunggu port
+   utama terbuka.
+5. Upstream kembali ke port utama, reload, tunggu koneksi ke cadangan habis,
+   proses cadangan dihapus.
+
+Kalau proses utama gagal start di langkah 4, Nginx tetap di versi baru
+lewat proses cadangan (situs tetap hidup) dan deploy dilaporkan gagal;
+deploy berikutnya yang berhasil membereskannya sendiri. App yang sedang
+Stop, upstream yang belum ada, atau port cadangan yang dipakai proses lain
+→ deploy biasa (dicatat di log deploy).
+
+Syarat & batasan:
+
+- Aplikasi harus listen di port dari env `PORT` (bukan angka di kode).
+- Selama beberapa detik ada dua salinan app: RAM dua kali lipat, dan
+  scheduler / bot / koneksi keluar di dalam proses utama ikut berjalan dua
+  kali. Worker (tab Worker) tetap restart biasa.
+- Berlaku untuk deploy (Git Pull, webhook, rollback, simpan pengaturan / env)
+  dan trafik lewat Nginx. Tombol Restart tetap restart biasa; akses langsung
+  ke `IP:port` tidak ikut dialihkan.
+- Koneksi panjang (WebSocket, streaming > 30 detik) ke proses lama tetap
+  terputus saat proses itu dihentikan; klien menyambung ulang.
+- Nama aplikasi / worker berakhiran `__zd` dicadangkan.
 
 ## Auto Deploy (Webhook Git)
 

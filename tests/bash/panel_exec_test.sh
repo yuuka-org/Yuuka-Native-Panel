@@ -86,6 +86,14 @@ for c in "${HASH:0:7}" "${HASH^^}" '--hard' 'HEAD~1' "${HASH};id" "-${HASH:1}" "
     expect_reject 1 "$INVALID" git-rollback-website site.test "$c"
     expect_reject 1 "$INVALID" git-rollback-nodeapp app "$c"
 done
+# Upstream deploy tanpa jeda: nama app ketat, port angka 1024-65535 / "delete".
+for p in '80' '1023' '65536' '99999' 'abc' '3000;id' '-1' ''; do
+    expect_reject 1 '' nginx-zd-upstream app "$p"
+done
+for p in '../x' '-x' 'x;id' 'x y' ''; do
+    expect_reject 1 "$INVALID" nginx-zd-upstream "$p" 3000
+    expect_reject 1 "$INVALID" nginx-zd-upstream "$p" delete
+done
 for p in '../x' 'x/../../etc' '-x' 'x;id' ''; do
     expect_reject 1 "$INVALID" git-rollback-website "$p" "$HASH"
     expect_reject 1 "$INVALID" git-log-website "$p"

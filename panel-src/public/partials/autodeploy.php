@@ -30,6 +30,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'delete') {
             WebhookService::disable($adType, $adId, $user['id']);
             flash('success', 'Webhook dihapus - URL lama tidak bisa dipakai lagi.');
+        } elseif ($action === 'zero_downtime' && $adType === 'nodejs') {
+            $on = ($_POST['enabled'] ?? '') === '1';
+            NodeService::setZeroDowntime($adId, $on, $user['id']);
+            flash('success', $on
+                ? 'Deploy tanpa jeda aktif - berlaku mulai deploy berikutnya (Git Pull, webhook, rollback, simpan pengaturan / env).'
+                : 'Deploy tanpa jeda dinonaktifkan - deploy berikutnya kembali stop lalu start.');
         } elseif ($action === 'rollback') {
             $rb = DeployService::rollback($adType, $adId, (string) ($_POST['commit'] ?? ''), ($_POST['pause_webhook'] ?? '') === '1', $user['id']);
             flash('success', match ($rb['restart']) {
@@ -50,6 +56,8 @@ unset($_SESSION['webhook_secret_once'][$onceKey]);
 $git = ($adType === 'nodejs' ? NodeService::gitStatus($adId) : NginxService::gitStatus($adId)) ?? ['is_git' => false];
 $deliveries = $hook ? WebhookService::deliveries((int) $hook['id']) : [];
 $history = DeployService::history($adType, $adId);
+$zdApp = $adType === 'nodejs' ? NodeService::find($adId) : null;
+$zdPort = $zdApp !== null ? NodeService::zdPortOf($zdApp) : null;
 $log = $git['is_git'] ? DeployService::commits($adType, $adId) : null;
 $deployedShorts = [];
 foreach ($history as $h) {
@@ -188,6 +196,39 @@ include __DIR__ . ($embed ? '/embed_header.php' : '/header.php');
     <?php endif; ?>
   </div>
 </div>
+
+<?php if ($zdApp !== null): ?>
+<div class="card stat-card mb-3" id="zeroDowntime">
+  <div class="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-arrow-repeat me-1"></i>Deploy tanpa jeda</span>
+    <span class="badge text-bg-<?= $zdPort !== null ? 'success' : 'secondary' ?>"><?= $zdPort !== null ? 'Aktif' : 'Nonaktif' ?></span>
+  </div>
+  <div class="card-body">
+    <p class="small text-muted mb-2">
+      Tanpa ini, setiap deploy menghentikan aplikasi lalu menjalankannya lagi: pengunjung mendapat
+      <code>502</code> selama aplikasi start. Dengan ini, versi baru dijalankan dulu di port cadangan
+      <?= $zdPort !== null ? '<code>' . (int) $zdPort . '</code>' : '' ?>, Nginx dialihkan ke sana
+      (request yang sedang berjalan di versi lama dibiarkan selesai), baru proses utama di-restart dan
+      Nginx dikembalikan. Kalau versi baru gagal start, deploy dibatalkan dan versi lama tetap melayani.
+    </p>
+    <ul class="small text-muted mb-3">
+      <li>Aplikasi harus mendengarkan port dari env <code>PORT</code> (bukan port yang ditulis di kode).</li>
+      <li>Selama deploy ada dua salinan aplikasi berjalan beberapa detik: RAM dua kali lipat, dan job terjadwal / koneksi bot di dalam proses utama ikut berjalan dua kali. Worker (tab Worker) tetap di-restart biasa.</li>
+      <li>Berlaku untuk trafik lewat domain (Nginx) dan untuk deploy: Git Pull, webhook, rollback, simpan pengaturan / env. Tombol Restart tetap restart biasa.</li>
+    </ul>
+    <?php if ($canManage): ?>
+    <form method="post" action="<?= e($adSelf) ?>" class="d-flex gap-2"<?= $zdPort !== null ? ' data-confirm="Nonaktifkan deploy tanpa jeda? Vhost Nginx kembali langsung ke port aplikasi."' : '' ?>>
+      <?= Csrf::field() ?>
+      <input type="hidden" name="action" value="zero_downtime">
+      <input type="hidden" name="enabled" value="<?= $zdPort !== null ? '0' : '1' ?>">
+      <button type="submit" class="btn btn-sm <?= $zdPort !== null ? 'btn-outline-secondary' : 'btn-primary' ?>">
+        <?= $zdPort !== null ? 'Nonaktifkan' : '<i class="bi bi-lightning-charge me-1"></i>Aktifkan deploy tanpa jeda' ?>
+      </button>
+    </form>
+    <?php endif; ?>
+  </div>
+</div>
+<?php endif; ?>
 
 <h5 class="fw-semibold mt-4 mb-3"><i class="bi bi-rocket-takeoff me-1"></i>Webhook auto-deploy</h5>
 

@@ -294,9 +294,14 @@ CONF;
  * port lokal kedua itu, selalu dengan pengaturan streaming - dipakai API
  * server OpenAI-compatible Hermes, yang berjalan terpisah dari dashboard di
  * $port. `^~` supaya prefix ini menang atas location regex apa pun.
+ *
+ * $zdUpstream: nama upstream deploy tanpa jeda (nginx_zd_upstream_name()),
+ * didefinisikan panel-exec.sh di conf.d - menggantikan 127.0.0.1:$port
+ * supaya deploy bisa mengalihkan trafik ke port cadangan dengan reload.
  */
-function nginx_build_nodejs_proxy_config(string $domain, int $port, bool $sslEnabled = false, string $proxyProfile = 'default', ?int $apiPort = null): string
+function nginx_build_nodejs_proxy_config(string $domain, int $port, bool $sslEnabled = false, string $proxyProfile = 'default', ?int $apiPort = null, ?string $zdUpstream = null): string
 {
+    $target = $zdUpstream !== null ? $zdUpstream : "127.0.0.1:{$port}";
     $listen = $sslEnabled
         ? "    listen 443 ssl http2;\n    listen [::]:443 ssl http2;"
         : nginx_listen_http_with_fallback_ssl();
@@ -350,7 +355,7 @@ server {
     error_log  /var/log/nginx/{$domain}{$logSuffix}-error.log;
 
 {$apiLocation}    location / {
-        proxy_pass http://127.0.0.1:{$port};
+        proxy_pass http://{$target};
 {$proxyDirectives}
     }
 
@@ -446,9 +451,10 @@ CONF;
  * $listenPort, this wildcard SLOT's dedicated local port) - same
  * multi-slot reasoning as nginx_build_php_wildcard_site_config() above.
  */
-function nginx_build_nodejs_wildcard_proxy_config(int $appPort, int $listenPort): string
+function nginx_build_nodejs_wildcard_proxy_config(int $appPort, int $listenPort, ?string $zdUpstream = null): string
 {
     $listen = nginx_wildcard_listen_directives($listenPort);
+    $target = $zdUpstream !== null ? $zdUpstream : "127.0.0.1:{$appPort}";
 
     return <<<CONF
 server {
@@ -461,7 +467,7 @@ server {
     error_log  /var/log/nginx/wildcard-nodejs-{$listenPort}-error.log;
 
     location / {
-        proxy_pass http://127.0.0.1:{$appPort};
+        proxy_pass http://{$target};
         include snippets/proxy-params.conf;
     }
 
@@ -579,4 +585,13 @@ function nginx_write_htpasswd(string $id, string $content): array
 function nginx_delete_htpasswd(string $id): array
 {
     return Executor::run('nginx-delete-htpasswd', [$id], null, 20);
+}
+
+/** Upstream deploy tanpa jeda milik satu aplikasi (lihat op_nginx_zd_upstream di panel-exec.sh). */
+function nginx_zd_upstream_name(string $pm2Name): string
+{
+    if (!Validator::appName($pm2Name)) {
+        throw new InvalidArgumentException('Nama aplikasi tidak valid');
+    }
+    return "yuuka_zd_{$pm2Name}";
 }

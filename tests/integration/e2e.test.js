@@ -374,6 +374,55 @@ test('rollback: pindah ke commit lama dan maju lagi, riwayat deploy tercatat', a
   await ctx.close();
 });
 
+test('deploy tanpa jeda: upstream Nginx dulu, vhost memakainya, deploy membawa entri cadangan', async () => {
+  const fx = JSON.parse(fs.readFileSync(path.join(WORK, 'fixtures.json'), 'utf8'));
+  const logFile = path.join(WORK, 'mock-exec.log');
+  const stdin = (name) => fs.readFileSync(path.join(WORK, 'mock-stdin', name), 'utf8');
+  const { ctx, page, problems } = await session();
+  page.on('dialog', (d) => d.accept());
+  await login(page, 'it_admin');
+  const submit = (locator) => Promise.all([page.waitForLoadState('load'), locator.click()]);
+  const url = `${BASE}/nodejs_autodeploy?id=${fx.nodejs_git}`;
+
+  await page.goto(url);
+  const card = page.locator('#zeroDowntime');
+  assert.match(await card.innerText(), /Nonaktif/);
+  let marker = fs.readFileSync(logFile, 'utf8').length;
+  await submit(card.locator('button'));
+  assert.match(await flashText(page), /Deploy tanpa jeda aktif/);
+  assert.match(await card.innerText(), /Aktif[\s\S]*port cadangan 38000/);
+  let calls = fs.readFileSync(logFile, 'utf8').slice(marker);
+  assert.match(calls, /nginx-zd-upstream it-hookapp 3999\n[\s\S]*nginx-write-config node-it-hookapp\.test/, 'upstream dibuat sebelum vhost memakainya');
+  assert.match(stdin('nginx-write-config-node-it-hookapp.test'), /proxy_pass http:\/\/yuuka_zd_it-hookapp;/);
+
+  // Deploy berikutnya (di sini lewat rollback) membawa yuukaBridge di port cadangan.
+  await submit(page.locator('#commitTable tr', { hasText: /versi 2(?![0-9])/ }).locator('button'));
+  assert.match(await flashText(page), /Kode sekarang di commit/);
+  const eco = stdin('pm2-deploy-start-it-hookapp');
+  assert.match(eco, /"yuukaBridge":\s*\{[\s\S]*"PORT": "38000"/);
+  assert.match(eco, /"apps": \[[\s\S]*"PORT": "3999"/);
+  await shot(page, 'zero-downtime-aktif');
+
+  // Viewer melihat status, tanpa tombol.
+  const viewer = await session();
+  await login(viewer.page, 'it_viewer');
+  await viewer.page.goto(url);
+  assert.match(await viewer.page.locator('#zeroDowntime').innerText(), /Aktif/);
+  assert.equal(await viewer.page.locator('#zeroDowntime button').count(), 0);
+  await viewer.ctx.close();
+
+  marker = fs.readFileSync(logFile, 'utf8').length;
+  await submit(card.locator('button'));
+  assert.match(await flashText(page), /dinonaktifkan/);
+  calls = fs.readFileSync(logFile, 'utf8').slice(marker);
+  assert.match(calls, /nginx-write-config node-it-hookapp\.test[\s\S]*nginx-zd-upstream it-hookapp delete/, 'vhost dilepas dulu, baru upstream dihapus');
+  assert.match(stdin('nginx-write-config-node-it-hookapp.test'), /proxy_pass http:\/\/127\.0\.0\.1:3999;/);
+  assert.match(await card.innerText(), /Nonaktif/);
+
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
 test('logout mengakhiri sesi', async () => {
   const { ctx, page } = await session();
   await login(page, 'it_admin');

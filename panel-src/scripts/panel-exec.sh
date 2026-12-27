@@ -1041,6 +1041,166 @@ BUN_TEMPLATE_EOF
     fi
 }
 
+# ---------------------------------------------------------------------------
+# Deploy tanpa jeda (zero-downtime), diaktifkan per aplikasi dari tab Deploy.
+# Vhost Nginx app itu lalu memakai `proxy_pass http://yuuka_zd_<app>` dengan
+# upstream di /etc/nginx/conf.d/yuuka-zd-<app>.conf (satu server: port app),
+# dan ecosystem dari panel berisi `yuukaBridge` = entri app utama dengan
+# PORT = port cadangan (nodejs_build_ecosystem_config()).
+# Deploy app yang sedang online:
+#   1. versi baru dijalankan sebagai proses "<app>__zd" di port cadangan,
+#      tunggu port terbuka (gagal/crash -> deploy gagal, versi lama tidak
+#      disentuh sama sekali);
+#   2. upstream -> port cadangan, `nginx reload` (graceful: worker lama
+#      menyelesaikan request yang sedang berjalan), tunggu koneksi ke proses
+#      lama habis;
+#   3. proses utama di-delete + start seperti deploy biasa, tunggu siap;
+#   4. upstream -> port utama, reload, tunggu koneksi ke cadangan habis,
+#      hapus proses cadangan.
+# Request baru tidak pernah ditolak dan request yang sedang berjalan tidak
+# diputus (kecuali koneksi panjang seperti WebSocket yang melewati
+# ZD_DRAIN_MAX - klien menyambung ulang ke proses berikutnya).
+# ---------------------------------------------------------------------------
+ZD_READY_TIMEOUT=90   # detik menunggu port terbuka
+ZD_DRAIN_MAX=30       # detik maksimum menunggu koneksi lama selesai
+
+port_listening() {
+    local port="$1"
+    ss -Hltn "( sport = :${port} )" 2>/dev/null | grep -q .
+}
+
+# Semua instance proses PM2 itu berstatus salah satu dari $2 (dipisah koma).
+pm2_status_is() {
+    local name="$1" want="$2"
+    as_nodeapps "pm2 jlist 2>/dev/null | node -e 'let s=\`\`; process.stdin.on(\`data\`, d => s += d).on(\`end\`, () => { let l = []; try { const i = s.search(/^\[[{\]]/m); l = JSON.parse(s.slice(i < 0 ? 0 : i)); } catch (e) {} const p = l.filter(x => x && x.name === process.argv[1]); process.exit(p.length > 0 && p.every(x => x.pm2_env && process.argv[2].split(\`,\`).includes(x.pm2_env.status)) ? 0 : 1); })' '${name}' '${want}'"
+}
+
+# Tunggu sampai port terbuka selama proses PM2 itu masih hidup. Gagal kalau
+# prosesnya keluar/crash lebih dulu atau batas waktu habis.
+zd_wait_ready() {
+    local name="$1" port="$2" waited=0
+    while (( waited < ZD_READY_TIMEOUT * 2 )); do
+        if ! pm2_status_is "$name" online,launching; then
+            sleep 1
+            pm2_status_is "$name" online,launching || return 1
+        fi
+        port_listening "$port" && return 0
+        sleep 0.5
+        waited=$((waited + 1))
+    done
+    return 1
+}
+
+# Tunggu sampai tidak ada koneksi (dari Nginx) ke port itu lagi.
+zd_drain() {
+    local port="$1" i
+    sleep 1 # worker Nginx baru selesai start setelah reload
+    for (( i = 0; i < ZD_DRAIN_MAX * 2; i++ )); do
+        [[ -z "$(ss -Htn state established "( dport = :${port} )" 2>/dev/null)" ]] && return 0
+        sleep 0.5
+    done
+    echo "PERINGATAN: masih ada koneksi ke port ${port} setelah ${ZD_DRAIN_MAX} detik, dilanjutkan"
+}
+
+zd_upstream_file() { printf '%s\n' "/etc/nginx/conf.d/yuuka-zd-$1.conf"; }
+
+# Tulis upstream app ke satu port, nginx -t (gagal -> isi lama dikembalikan).
+zd_upstream_write() {
+    local app="$1" port="$2" f tmp prev=""
+    f=$(zd_upstream_file "$app")
+    tmp=$(mktemp)
+    printf '# Dikelola Yuuka Panel (deploy zero-downtime %s) - jangan diedit.\nupstream yuuka_zd_%s {\n    server 127.0.0.1:%s;\n}\n' \
+        "$app" "$app" "$port" > "$tmp"
+    if [[ -f "$f" ]]; then prev=$(mktemp); cp -a -- "$f" "$prev"; fi
+    mkdir -p /etc/nginx/conf.d
+    mv -f -- "$tmp" "$f"
+    chown root:root "$f"; chmod 644 "$f"
+    if ! nginx -t >/dev/null 2>&1; then
+        if [[ -n "$prev" ]]; then mv -f -- "$prev" "$f"; else rm -f -- "$f"; fi
+        return 1
+    fi
+    [[ -z "$prev" ]] || rm -f -- "$prev"
+}
+
+zd_switch() {
+    zd_upstream_write "$1" "$2" && systemctl reload nginx
+}
+
+# Port yang sedang dipakai upstream app itu (kosong kalau belum ada).
+zd_upstream_port() {
+    local f
+    f=$(zd_upstream_file "$1")
+    [[ -f "$f" ]] || return 0
+    sed -n 's/^[[:space:]]*server 127\.0\.0\.1:\([0-9]\{1,5\}\);$/\1/p' "$f" | head -n 1
+}
+
+# "<port utama> <port cadangan>" dari ecosystem; kosong kalau tidak ada
+# yuukaBridge atau port tidak valid / sama.
+zd_ports() {
+    local eco="$1" out main bridge
+    out=$(as_nodeapps "node -e 'const c=require(process.argv[1]); const a=[].concat(c.apps||[])[0]||{}; const b=c.yuukaBridge; if (b && typeof b === \`object\`) process.stdout.write(String((a.env||{}).PORT||String())+String.fromCharCode(32)+String((b.env||{}).PORT||String()))' '${eco}'" 2>/dev/null) || return 0
+    read -r main bridge <<<"$out"
+    [[ "$main" =~ ^[0-9]{4,5}$ && "$bridge" =~ ^[0-9]{4,5}$ ]] || return 0
+    (( main >= 1024 && main <= 65535 && bridge >= 1024 && bridge <= 65535 && main != bridge )) || return 0
+    printf '%s %s\n' "$main" "$bridge"
+}
+
+# File PM2 untuk proses cadangan: entri yuukaBridge dari ecosystem app itu
+# sendiri, nama dipaksa "<app>__zd" dan tidak di-autorestart. Di home
+# nodeapps (bukan folder app) supaya tidak muncul di git status proyek.
+# Akhiran ".config.cjs" wajib: PM2 hanya membaca file bernama *.config.cjs
+# sebagai ecosystem, nama lain dijalankan sebagai script.
+zd_bridge_file() {
+    local app="$1" app_dir="$2" dir="${NODEAPPS_HOME}/.yuuka-zd"
+    run_as_user nodeapps mkdir -p -- "$dir"
+    run_as_user nodeapps chmod 700 -- "$dir"
+    printf "module.exports = { apps: [Object.assign({}, require('%s').yuukaBridge, { name: '%s', autorestart: false, watch: false })] };\n" \
+        "${app_dir}/ecosystem.config.cjs" "${app}__zd" | run_fn_as nodeapps u_write_file "${dir}/${app}.config.cjs"
+    printf '%s\n' "${dir}/${app}.config.cjs"
+}
+
+zd_bridge_delete() {
+    local app="$1"
+    as_nodeapps "pm2 delete '${app}__zd' >/dev/null 2>&1 || true"
+    run_as_user nodeapps rm -f -- "${NODEAPPS_HOME}/.yuuka-zd/${app}.config.cjs"
+}
+
+# Bersihkan sisa deploy zero-downtime yang terputus: upstream dikembalikan
+# ke port utama (kalau proses utama siap) sebelum cadangan dihapus.
+zd_recover() {
+    local app="$1" main="$2" cur
+    cur=$(zd_upstream_port "$app")
+    if [[ -n "$cur" && "$cur" != "$main" ]]; then
+        pm2_status_is "$app" online && port_listening "$main" || return 1
+        zd_switch "$app" "$main" || return 1
+        zd_drain "$cur"
+    fi
+    zd_bridge_delete "$app"
+}
+
+# nginx-zd-upstream <app> <port|delete>: dipanggil panel saat zero-downtime
+# diaktifkan (SEBELUM vhost memakai upstream-nya), port app berubah, atau
+# dinonaktifkan (SETELAH vhost tidak lagi memakainya).
+op_nginx_zd_upstream() {
+    local app="${1:-}" port="${2:-}" f
+    require_match "$app" "$RE_APPNAME" "appname"
+    f=$(zd_upstream_file "$app")
+    if [[ "$port" == "delete" ]]; then
+        [[ -f "$f" ]] || { echo "OK: tidak ada upstream ${app}"; return 0; }
+        local prev
+        prev=$(mktemp); cp -a -- "$f" "$prev"; rm -f -- "$f"
+        if ! nginx -t >/dev/null 2>&1; then mv -f -- "$prev" "$f"; fail "Upstream ${app} masih dipakai vhost - nonaktifkan dulu di vhost"; fi
+        rm -f -- "$prev"
+        systemctl reload nginx
+        echo "OK: upstream ${app} dihapus"
+        return 0
+    fi
+    require_match "$port" "$RE_PORT" "port"
+    (( port >= 1024 && port <= 65535 )) || fail "Port di luar rentang 1024-65535"
+    zd_switch "$app" "$port" || fail "nginx -t gagal untuk upstream ${app}"
+    echo "OK: upstream ${app} -> 127.0.0.1:${port}"
+}
+
 op_pm2_deploy() {
     # $4 (optional): comma-separated PM2 names to remove as well - workers
     # the panel just deleted/disabled, which are therefore no longer in the
@@ -1207,6 +1367,42 @@ TEMPLATE_EOF
     for name in "${proc_names[@]}"; do
         rotate_pm2_log "$name"
     done
+
+    # Zero-downtime: hanya kalau upstream app sudah ada (vhost memakainya)
+    # dan app memang sedang melayani. App yang Stop / belum pernah jalan
+    # di-start biasa.
+    local zd_main="" zd_port="" zd_on=0 zd_file
+    read -r zd_main zd_port <<<"$(zd_ports "${app_dir}/ecosystem.config.cjs")" || true
+    [[ "$app" == *__zd ]] && zd_port=""
+    if [[ -n "$zd_port" ]]; then
+        if [[ ! -f "$(zd_upstream_file "$app")" ]]; then
+            echo "Zero-downtime dilewati: upstream Nginx ${app} belum ada (aktifkan ulang di tab Deploy)"
+        elif ! zd_recover "$app" "$zd_main"; then
+            echo "Zero-downtime dilewati: deploy sebelumnya belum tuntas, Nginx masih memakai port cadangan"
+        elif ! pm2_status_is "$app" online || ! port_listening "$zd_main"; then
+            echo "Zero-downtime dilewati: ${app} tidak sedang online di port ${zd_main}"
+        elif port_listening "$zd_port"; then
+            echo "PERINGATAN: port cadangan ${zd_port} dipakai proses lain - zero-downtime dilewati, deploy biasa"
+        else
+            echo "Zero-downtime: menjalankan versi baru di port cadangan ${zd_port}..."
+            zd_file=$(zd_bridge_file "$app" "$app_dir")
+            as_nodeapps "PM2_BIN=\$(command -v pm2); ${nvm_use}\"\${PM2_BIN:?pm2 tidak ditemukan di PATH}\" start '${zd_file}' --update-env" >/dev/null \
+                || { zd_bridge_delete "$app"; fail "Versi baru gagal dijalankan di port cadangan - versi lama tetap berjalan"; }
+            if ! zd_wait_ready "${app}__zd" "$zd_port"; then
+                as_nodeapps "pm2 logs '${app}__zd' --nostream --raw --lines 30 2>&1" | tail -n 30 || true
+                zd_bridge_delete "$app"
+                fail "Versi baru tidak siap di port cadangan ${zd_port} dalam ${ZD_READY_TIMEOUT} detik (crash, atau aplikasi tidak memakai env PORT). Versi lama tetap berjalan, tidak ada yang di-restart."
+            fi
+            if ! zd_switch "$app" "$zd_port"; then
+                zd_bridge_delete "$app"
+                fail "Nginx gagal dialihkan ke port cadangan - versi lama tetap berjalan"
+            fi
+            echo "Zero-downtime: versi baru siap di port ${zd_port}, Nginx dialihkan ke sana; menunggu request ke versi lama selesai..."
+            zd_drain "$zd_main"
+            zd_on=1
+        fi
+    fi
+
     # 'pm2 start ecosystem.config.js --update-env' on an app that's ALREADY
     # registered does not reliably re-apply structural launch options like
     # out_file/error_file - only env vars are guaranteed to update that
@@ -1226,6 +1422,29 @@ TEMPLATE_EOF
         as_nodeapps "pm2 delete '${name}' >/dev/null 2>&1 || true"
     done
     as_nodeapps "PM2_BIN=\$(command -v pm2); ${nvm_use}\"\${PM2_BIN:?pm2 tidak ditemukan di PATH}\" start '${app_dir}/ecosystem.config.cjs' --update-env"
+    if (( zd_on )); then
+        if ! zd_wait_ready "$app" "$zd_main" || ! zd_switch "$app" "$zd_main"; then
+            # Nginx tetap di versi baru lewat cadangan; jangan dimatikan.
+            as_nodeapps "pm2 save" || true
+            fail "Proses utama ${app} tidak siap di port ${zd_main} dalam ${ZD_READY_TIMEOUT} detik. Versi baru tetap melayani lewat port cadangan ${zd_port} (proses ${app}__zd); deploy berikutnya membereskannya - cek Logs."
+        fi
+        zd_drain "$zd_port"
+        zd_bridge_delete "$app"
+        echo "Zero-downtime: proses utama siap di port ${zd_main}, Nginx kembali ke sana, proses cadangan dihapus"
+    elif [[ -n "$zd_port" && -f "$(zd_upstream_file "$app")" ]]; then
+        # App tadinya tidak online, tapi Nginx masih di port lain (sisa
+        # deploy terputus / port app diganti) atau proses cadangan masih
+        # ada: bereskan setelah proses utama siap.
+        local zd_cur
+        zd_cur=$(zd_upstream_port "$app")
+        if [[ "$zd_cur" != "$zd_main" ]] || pm2_has_process "${app}__zd"; then
+            if zd_wait_ready "$app" "$zd_main" && zd_recover "$app" "$zd_main"; then
+                echo "Zero-downtime: Nginx kembali ke port utama ${zd_main}"
+            else
+                echo "PERINGATAN: proses utama belum siap, Nginx tetap di port ${zd_cur}"
+            fi
+        fi
+    fi
     as_nodeapps "pm2 save"
     echo "OK: ${app} deployed via PM2"
 }
@@ -5069,6 +5288,7 @@ case "$SUBCOMMAND" in
     nginx-delete-htpasswd)        op_nginx_delete_htpasswd "$@" ;;
     panel-security-entrance-set)  op_panel_security_entrance_set "$@" ;;
     pm2-deploy)            op_pm2_deploy "$@" ;;
+    nginx-zd-upstream)     op_nginx_zd_upstream "$@" ;;
     pm2-deploy-start)      op_pm2_deploy_start "$@" ;;
     pm2-deploy-job)        op_pm2_deploy_job "$@" ;;
     pm2-deploy-status)     op_pm2_deploy_status "$@" ;;

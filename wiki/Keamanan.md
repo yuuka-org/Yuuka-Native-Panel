@@ -213,6 +213,14 @@ di object store (mis. di-fetch dari branch lain). `git reset --keep`
 dijalankan sebagai pemilik proyek, bukan root, dan tidak pernah membuang
 perubahan lokal.
 
+### Deploy tanpa jeda
+
+Proses cadangan berjalan sebagai `nodeapps` seperti app utama (root hanya
+menulis upstream Nginx dari nama app + port tervalidasi dan menjalankan
+reload). Upstream hanya pernah berisi satu server: tidak ada port "backup"
+permanen di vhost, jadi proses lain yang kebetulan listen di port cadangan
+tidak pernah menerima trafik — deploy menolak memakainya.
+
 ## Content-Security-Policy & aset self-hosted
 
 Setiap respons panel membawa header (dikirim dari PHP, `app/helpers/csp.php`,

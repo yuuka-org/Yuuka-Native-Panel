@@ -635,3 +635,19 @@ kiriman**, lalu cocokkan dengan halaman *Recent Deliveries* di server git:
   aktif dan ada push / Redeliver. Jeda webhook (centang saat rollback,
   atau switch Aktif di bagian webhook).
 
+## Deploy tanpa jeda
+
+- **"Versi baru tidak siap di port cadangan ..."**: versi baru crash saat
+  start (lihat log 30 baris di progres deploy / tab Logs), atau aplikasi
+  tidak memakai env `PORT` (port ditulis di kode → bentrok dengan port
+  utama). Versi lama tetap melayani; perbaiki lalu deploy lagi.
+- **"Proses utama ... tidak siap"**: versi baru sedang melayani lewat proses
+  `<app>__zd`. Perbaiki penyebabnya (biasanya resource / port), lalu deploy
+  lagi — panel mengembalikan Nginx ke port utama dan menghapus cadangan.
+- **"port cadangan ... dipakai proses lain"**: ada proses lain yang listen
+  di port cadangan; deploy berjalan biasa (dengan jeda). Nonaktifkan lalu
+  aktifkan lagi untuk mendapat port cadangan baru.
+- **`nginx -t`: "host not found in upstream yuuka_zd_..."**: file
+  `/etc/nginx/conf.d/yuuka-zd-<app>.conf` terhapus manual. Nonaktifkan lalu
+  aktifkan lagi deploy tanpa jeda di tab Deploy.
+

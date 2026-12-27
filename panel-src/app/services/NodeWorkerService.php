@@ -153,6 +153,9 @@ final class NodeWorkerService
         if (!Validator::appName($name)) {
             throw new InvalidArgumentException('Nama proses PM2 tidak valid (huruf/angka/_/-, maks 64 karakter)');
         }
+        if (NodeService::isZdBridgeName($name)) {
+            throw new InvalidArgumentException('Nama proses tidak boleh berakhiran "' . NodeService::ZD_SUFFIX . '" (dipakai proses cadangan deploy tanpa jeda)');
+        }
         $pdo = Database::app();
         $stmt = $pdo->prepare('SELECT COUNT(*) FROM nodejs_apps WHERE pm2_name = :n OR app_name = :n2');
         $stmt->execute(['n' => $name, 'n2' => $name]);

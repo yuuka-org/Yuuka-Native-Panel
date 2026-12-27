@@ -38,6 +38,7 @@ final class Executor
         'git-clone-website', 'git-pull-website', 'git-status-website',
         'git-clone-nodeapp', 'git-pull-nodeapp', 'git-status-nodeapp', 'project-clone',
         'git-log-website', 'git-rollback-website', 'git-log-nodeapp', 'git-rollback-nodeapp',
+        'nginx-zd-upstream',
         'port-check',
         'plugin-install-zip', 'plugin-install-git', 'plugin-remove', 'plugin-exec',
         'files-list', 'files-read', 'files-write', 'files-mkdir', 'files-delete',
