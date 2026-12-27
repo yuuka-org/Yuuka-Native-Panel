@@ -76,7 +76,10 @@ Setiap pemanggilan (sukses maupun ditolak) dicatat ke
 | `fs-remove-nodeapp` | `<app>` | – | Hapus `/home/nodeapps/apps/<app>` |
 | `git-clone-website` | `<domain>` `<repo_url>` `[branch]` | – | `git clone --depth 1` langsung ke `/var/www/<domain>` (bukan sub-folder) — repo harus punya folder `public/` sendiri di root-nya (konvensi Laravel/Symfony/dst), itu yang jadi document root. HTTPS saja, token repo privat disisipkan di URL |
 | `git-pull-website` | `<domain>` | – | `git pull --ff-only` di folder website — gagal bersih (tidak pernah merge/rebase) kalau ada perubahan lokal yang konflik atau branch divergen |
+| `git-log-website` | `<folder> [n]` | – | Daftar commit untuk tab Deploy: record NUL `head`, `upstream`, lalu `commit<TAB>hash<TAB>short<TAB>unix<TAB>author<TAB>subject` (`--first-parent`, HEAD + `@{upstream}`, n 1–100) |
+| `git-rollback-website` | `<folder> <hash 40 hex>` | – | `git reset --keep` ke commit itu sebagai pemilik situs. Ditolak bila commit tidak ada, bukan leluhur HEAD/upstream (branch lain), HEAD detached, atau ada perubahan lokal yang akan tertimpa |
 | `git-status-website` | `<domain>` | – | Branch + commit hash + pesan commit + tanggal terakhir, record NUL-delimited (`is_git`, `branch`, `commit`, `message`, `date`) |
+| `git-clone-nodeapp`, `git-pull-nodeapp`, `git-status-nodeapp`, `git-log-nodeapp`, `git-rollback-nodeapp` | `<app> ...` | – | Sama seperti varian website, di `/home/nodeapps/apps/<app>` sebagai `nodeapps` |
 | `port-check` | `<port>` | – | Cek port sedang listening atau bebas (`ss -ltn`) |
 | `files-list` | `<scope>` `<name>` `[relpath]` | – | List isi direktori (NUL-delimited: `type`, `size`, `mtime`, `mode`, `name`) |
 | `files-read` | `<scope>` `<name>` `<relpath>` | – | Baca isi file mentah (raw output, tidak di-`trim()`) |

@@ -37,6 +37,7 @@ final class Executor
         'fs-mkdir-website', 'fs-remove-website', 'fs-remove-nodeapp',
         'git-clone-website', 'git-pull-website', 'git-status-website',
         'git-clone-nodeapp', 'git-pull-nodeapp', 'git-status-nodeapp', 'project-clone',
+        'git-log-website', 'git-rollback-website', 'git-log-nodeapp', 'git-rollback-nodeapp',
         'port-check',
         'plugin-install-zip', 'plugin-install-git', 'plugin-remove', 'plugin-exec',
         'files-list', 'files-read', 'files-write', 'files-mkdir', 'files-delete',
@@ -72,7 +73,7 @@ final class Executor
      * silently merges that batch's last log line with the FIRST line of
      * the next poll's batch once appended together in the browser.
      */
-    private const RAW_OUTPUT_SUBCOMMANDS = ['files-read', 'files-list', 'files-search', 'files-trash-list', 'git-status-website', 'git-status-nodeapp', 'plugin-exec', 'pm2-logs-tail', 'nginx-read-config', 'nginx-default-read'];
+    private const RAW_OUTPUT_SUBCOMMANDS = ['files-read', 'files-list', 'files-search', 'files-trash-list', 'git-status-website', 'git-status-nodeapp', 'git-log-website', 'git-log-nodeapp', 'plugin-exec', 'pm2-logs-tail', 'nginx-read-config', 'nginx-default-read'];
 
     /** Batas atas timeout per panggilan (panel-exec.sh sendiri membatasi 3700 detik). */
     public const MAX_TIMEOUT_SECONDS = 3600;

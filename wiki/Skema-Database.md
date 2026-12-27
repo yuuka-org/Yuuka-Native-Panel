@@ -311,6 +311,21 @@ antrian), `provider` (github/gitlab/gitea/bitbucket/generic), `event`,
 `ref`, `commit_after`, `status`, `message` (maks. 500 karakter, kredensial
 URL disamarkan), `duration_ms`.
 
+## `deploy_history`
+
+Riwayat tab Deploy — satu baris setiap commit yang aktif berubah atau gagal
+diubah. Target polimorfik (`target_type` website/nodejs + `target_id`),
+dihapus `DeployService::deleteForTarget()` bersama website/aplikasinya;
+dipangkas ke 100 baris per target.
+
+| Kolom | Keterangan |
+|---|---|
+| `source` | `manual` (tombol Git Pull), `webhook`, `rollback` |
+| `branch`, `commit_before`, `commit_after` | Hash pendek dari `git-status-*` |
+| `status` | `success`, `failed`, `deploying` (build background aplikasi; diselesaikan dari `pm2-deploy-status` saat dibaca), `stopped`, `unknown` (deploy lama yang log-nya sudah tertimpa) |
+| `message` | Pesan error / keterangan, kredensial URL disamarkan |
+| `user_id`, `created_at`, `finished_at` | `user_id` NULL untuk webhook |
+
 ## `settings`
 
 Key/value sederhana (`SettingsService`) — kunci yang boleh ditulis dibatasi

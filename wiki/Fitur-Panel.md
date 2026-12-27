@@ -226,8 +226,10 @@ sendiri:
     `location` regex (`^<path-escaped>.*\.(ext1|ext2)$ { deny all; }`).
     Path di-escape (`preg_quote`) sebelum disisipkan ke regex Nginx supaya
     karakter seperti `.` di path tidak berlaku sebagai wildcard.
-- **Auto Deploy** (`website_autodeploy.php`) — webhook git: setiap push
-  menjalankan Git Pull otomatis. Lihat [Auto Deploy (Webhook Git)](#auto-deploy-webhook-git).
+- **Deploy** (`website_autodeploy.php`) — rollback ke commit sebelumnya,
+  riwayat deploy, dan webhook git (setiap push menjalankan Git Pull
+  otomatis). Lihat [Deploy: Rollback & Riwayat](#deploy-rollback--riwayat)
+  dan [Auto Deploy (Webhook Git)](#auto-deploy-webhook-git).
 - **Default Index**, **URL Rewrite**, **Redirect**, **Traffic Control**,
   **Hotlink Protection**, **Reverse Proxy** — lihat penjelasan masing-
   masing di bawah. Kecuali Redirect dan Reverse Proxy, semuanya kolom
@@ -383,6 +385,7 @@ kembali** dan deploy-nya berjalan sebagai unit systemd sementara
 |---|---|
 | Tambah Aplikasi (termasuk clone Git + build pertama) | daftar Node.js / Python / Go / Bun |
 | Git Pull (kalau ada commit baru) | daftar aplikasi, atau otomatis lewat [webhook](#auto-deploy-webhook-git) |
+| Rollback / Maju ke commit | Settings > [Deploy](#deploy-rollback--riwayat) |
 | Simpan & Redeploy | Settings > Umum |
 | Terapkan & Restart | Environment, Worker |
 
@@ -625,10 +628,51 @@ Keduanya selalu 1 proses fork. **Terminal** mengenali project Go
 (`go.mod`) / Bun (`bun.lock`, `bunfig.toml`) di prompt; cache Go/Bun di
 sandbox ada di `/tmp`.
 
+## Deploy: Rollback & Riwayat
+
+Tab **Deploy** di Settings Website (`website_autodeploy.php`) dan Settings
+aplikasi Node.js / Python / Go / Bun (`nodejs_autodeploy.php`), untuk
+proyek yang berupa repo git (di-clone panel atau lewat Terminal).
+
+**Rollback** — tabel commit branch yang sedang di-checkout (30 terakhir,
+`git log --first-parent` dari HEAD *dan* upstream-nya):
+
+- Badge **Aktif** = commit yang sedang dilayani, **Terbaru di remote** =
+  `origin/<branch>`, **pernah di-deploy** = ada di riwayat deploy.
+- **Rollback ke sini** (commit lebih lama) / **Maju ke sini** (lebih baru,
+  mis. setelah rollback) menjalankan `git reset --keep <commit>` sebagai
+  user pemilik proyek (`www-data` / `nodeapps`). Website langsung melayani
+  isi commit itu; aplikasi di-build & restart di background (seperti Git
+  Pull, aplikasi yang di-Stop tetap Stop).
+- Aman untuk data: perubahan lokal yang belum di-commit tidak pernah
+  dibuang (git menolak kalau file yang berubah juga berbeda di commit
+  tujuan), file di luar git (`.env`, upload, `node_modules`, `.venv`) tidak
+  disentuh. Hanya commit dari riwayat branch ini yang bisa dipilih.
+- Branch-nya tetap, jadi Git Pull / push berikutnya membawa kode kembali ke
+  commit terbaru di remote. Centang **Jeda webhook** (default tercentang
+  bila webhook aktif) supaya push berikutnya tidak langsung menimpa
+  rollback; aktifkan lagi di bagian webhook setelah perbaikan di-push.
+- Clone dari panel dangkal (`--depth 1`): riwayat dimulai dari commit saat
+  clone, ditambah semua commit yang masuk lewat Git Pull sesudahnya —
+  setiap versi yang pernah ter-deploy lewat panel selalu bisa dipilih.
+
+**Riwayat deploy** — setiap perubahan commit (Git Pull dari tombol, dari
+webhook, dan rollback; pull tanpa commit baru tidak dicatat): waktu, sumber
++ user, commit sebelum → sesudah, status (`success`, `failed`, `deploying`
+→ diselesaikan dari status deploy background saat halaman dibuka,
+`stopped`, `unknown`) dan keterangan. 100 baris terakhir per proyek.
+
+RBAC sama dengan Git Pull: lihat = `website.view` / `nodejs.view`,
+rollback = `website.create` / `nodejs.control`.
+
+Yang **belum** dilakukan: deploy tanpa jeda (zero-downtime). Build
+berjalan di folder proyek sementara versi lama tetap melayani, tetapi
+pergantian proses PM2 (`pm2 delete` + `pm2 start`) masih menyebabkan jeda
+singkat selama aplikasi start.
+
 ## Auto Deploy (Webhook Git)
 
-Tab **Auto Deploy** di Settings Website (`website_autodeploy.php`) dan
-Settings aplikasi Node.js / Python / Go / Bun (`nodejs_autodeploy.php`).
+Bagian **Webhook auto-deploy** di tab **Deploy** (lihat di atas).
 Setelah diaktifkan, server git memanggil `https://<panel>/webhook?id=<id>`
 setiap ada push, dan panel menjalankan **Git Pull yang sama dengan
 tombolnya**:

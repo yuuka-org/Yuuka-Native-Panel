@@ -80,6 +80,17 @@ expect_reject 1 "$INVALID" security-f2b ban sshd "not-an-ip"
 expect_reject 1 "$INVALID" security-f2b ban 'jail;id' "1.2.3.4"
 expect_reject 1 "$INVALID" security-f2b set MAXRETRY "abc"
 expect_reject 1 "$INVALID" security-f2b set EVIL "1"
+# Rollback git: hanya hash 40 hex, nama folder ketat (sebelum git dipanggil).
+HASH=$(printf 'a%.0s' {1..40})
+for c in "${HASH:0:7}" "${HASH^^}" '--hard' 'HEAD~1' "${HASH};id" "-${HASH:1}" "${HASH}"$'\n' ''; do
+    expect_reject 1 "$INVALID" git-rollback-website site.test "$c"
+    expect_reject 1 "$INVALID" git-rollback-nodeapp app "$c"
+done
+for p in '../x' 'x/../../etc' '-x' 'x;id' ''; do
+    expect_reject 1 "$INVALID" git-rollback-website "$p" "$HASH"
+    expect_reject 1 "$INVALID" git-log-website "$p"
+    expect_reject 1 "$INVALID" git-log-nodeapp "$p"
+done
 
 # --- Nilai valid TIDAK boleh ditolak validasi (operasinya sendiri boleh
 # gagal di lingkungan tes karena bukan root / tanpa systemd). ---

@@ -1,6 +1,6 @@
 <?php
 /**
- * Halaman tab "Auto Deploy" (webhook git) - dipakai bersama oleh
+ * Halaman tab "Deploy" (webhook git, riwayat deploy, rollback) - dipakai bersama oleh
  * website_autodeploy.php dan nodejs_autodeploy.php. Menangani POST-nya
  * sendiri lalu merender halaman.
  *
@@ -30,6 +30,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'delete') {
             WebhookService::disable($adType, $adId, $user['id']);
             flash('success', 'Webhook dihapus - URL lama tidak bisa dipakai lagi.');
+        } elseif ($action === 'rollback') {
+            $rb = DeployService::rollback($adType, $adId, (string) ($_POST['commit'] ?? ''), ($_POST['pause_webhook'] ?? '') === '1', $user['id']);
+            flash('success', match ($rb['restart']) {
+                'deploying' => "Kode sekarang di commit {$rb['commit']}. Build & restart berjalan di background - progres di Settings > Umum.",
+                'stopped' => "Kode sekarang di commit {$rb['commit']}. Aplikasi sedang Stop, jadi tidak di-restart.",
+                default => "Kode sekarang di commit {$rb['commit']}.",
+            });
         }
     } catch (InvalidArgumentException|RuntimeException $e) {
         flash('error', $e->getMessage());
@@ -42,16 +49,36 @@ $secretOnce = $_SESSION['webhook_secret_once'][$onceKey] ?? null;
 unset($_SESSION['webhook_secret_once'][$onceKey]);
 $git = ($adType === 'nodejs' ? NodeService::gitStatus($adId) : NginxService::gitStatus($adId)) ?? ['is_git' => false];
 $deliveries = $hook ? WebhookService::deliveries((int) $hook['id']) : [];
+$history = DeployService::history($adType, $adId);
+$log = $git['is_git'] ? DeployService::commits($adType, $adId) : null;
+$deployedShorts = [];
+foreach ($history as $h) {
+    if ($h['status'] !== 'failed' && $h['commit_after'] !== '') {
+        $deployedShorts[] = (string) $h['commit_after'];
+    }
+}
+$wasDeployed = static function (string $hash) use ($deployedShorts): bool {
+    foreach ($deployedShorts as $short) {
+        if (str_starts_with($hash, $short)) {
+            return true;
+        }
+    }
+    return false;
+};
+$sourceLabel = static fn (string $s): string => match ($s) { 'webhook' => 'Webhook', 'rollback' => 'Rollback', default => 'Git Pull' };
+$historyClass = static fn (string $s): string => match ($s) {
+    'success' => 'success', 'deploying' => 'info', 'failed' => 'danger', 'stopped' => 'warning', default => 'secondary',
+};
 $hookUrl = $hook ? WebhookService::url($hook) : '';
 $curlBranch = $hook['branch'] ?? ($git['branch'] ?? 'main');
 $statusClass = static fn (?string $s): string => match ($s) {
     'success' => 'success', 'running', 'ping' => 'info', 'rejected', 'failed' => 'danger', 'queued' => 'warning', default => 'secondary',
 };
 $intro = $adType === 'nodejs'
-    ? 'Setiap push ke branch yang dipantau menjalankan git pull, lalu build & restart aplikasi di background - sama seperti tombol Git Pull.'
-    : 'Setiap push ke branch yang dipantau menjalankan git pull (fast-forward) di folder website - sama seperti tombol Git Pull.';
+    ? 'Rollback ke commit sebelumnya, riwayat deploy, dan webhook yang menjalankan Git Pull + build & restart setiap ada push.'
+    : 'Rollback ke commit sebelumnya, riwayat deploy, dan webhook yang menjalankan Git Pull setiap ada push.';
 
-$pageTitle = 'Auto Deploy - ' . $autodeploy['label'];
+$pageTitle = 'Deploy - ' . $autodeploy['label'];
 include __DIR__ . ($embed ? '/embed_header.php' : '/header.php');
 ?>
 <div class="d-flex">
@@ -61,7 +88,7 @@ include __DIR__ . ($embed ? '/embed_header.php' : '/header.php');
 <?php if (!$embed): ?>
 <div class="d-flex justify-content-between align-items-center mb-3">
   <div>
-    <h4 class="fw-bold mb-0">Auto Deploy: <?= e($autodeploy['label']) ?></h4>
+    <h4 class="fw-bold mb-0">Deploy: <?= e($autodeploy['label']) ?></h4>
     <p class="text-muted mb-0"><?= e($intro) ?></p>
   </div>
   <a href="<?= e($autodeploy['back']) ?>" class="btn btn-outline-secondary"><i class="bi bi-arrow-left me-1"></i>Kembali</a>
@@ -76,6 +103,93 @@ include __DIR__ . ($embed ? '/embed_header.php' : '/header.php');
   <i class="bi bi-exclamation-triangle me-1"></i>Folder ini belum berupa repo git. Clone repo dulu (isi URL Git saat membuat, atau <code>git clone</code> lewat Terminal) - sebelum itu webhook akan menolak setiap push.
 </div>
 <?php endif; ?>
+
+<?php if ($log !== null): ?>
+<div class="card stat-card mb-3" id="rollback">
+  <div class="card-header bg-white fw-semibold d-flex justify-content-between align-items-center">
+    <span><i class="bi bi-clock-history me-1"></i>Rollback</span>
+    <span class="small text-muted fw-normal">Branch <code><?= e((string) ($git['branch'] ?? '?')) ?></code></span>
+  </div>
+  <div class="card-body pb-2">
+    <p class="small text-muted mb-2">
+      Pindahkan kode ke commit lain di branch ini (mundur, atau maju lagi ke commit yang lebih baru).
+      <?= $adType === 'nodejs' ? 'Aplikasi lalu di-build & restart di background.' : 'Website langsung melayani isi commit itu.' ?>
+      Perubahan lokal yang belum di-commit tidak dibuang, file di luar git (<code>.env</code>, upload<?= $adType === 'nodejs' ? ', <code>node_modules</code>' : '' ?>) tidak disentuh.
+      Git Pull / push berikutnya membawa kode kembali ke commit terbaru di remote.
+    </p>
+    <?php if ($canManage): ?>
+    <form method="post" data-confirm="Pindahkan kode ke commit yang dipilih?">
+      <?= Csrf::field() ?>
+      <input type="hidden" name="action" value="rollback">
+      <?php if ($hook !== null && $hook['enabled']): ?>
+      <div class="form-check mb-2 small">
+        <input class="form-check-input" type="checkbox" name="pause_webhook" value="1" id="pauseWebhook" checked>
+        <label class="form-check-label" for="pauseWebhook">Jeda webhook auto-deploy (supaya push berikutnya tidak langsung menimpa rollback ini)</label>
+      </div>
+      <?php endif; ?>
+    <?php endif; ?>
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 small" id="commitTable">
+          <thead><tr><th>Commit</th><th>Pesan</th><th>Penulis</th><th>Waktu</th><th></th></tr></thead>
+          <tbody>
+          <?php $headSeen = false; foreach ($log['commits'] as $c): $isHead = $c['hash'] === $log['head']; ?>
+            <tr class="<?= $isHead ? 'table-active' : '' ?>">
+              <td class="text-nowrap"><code><?= e($c['short']) ?></code></td>
+              <td class="text-break">
+                <?= e($c['subject']) ?>
+                <?php if ($isHead): ?><span class="badge text-bg-success ms-1">Aktif</span><?php endif; ?>
+                <?php if ($c['hash'] === $log['upstream'] && !$isHead): ?><span class="badge text-bg-info ms-1">Terbaru di remote</span><?php endif; ?>
+                <?php if (!$isHead && $wasDeployed($c['hash'])): ?><span class="badge text-bg-light border ms-1">pernah di-deploy</span><?php endif; ?>
+              </td>
+              <td class="text-nowrap"><?= e($c['author']) ?></td>
+              <td class="text-nowrap" title="<?= e(gmdate('Y-m-d H:i', $c['time'])) ?> UTC"><?= e(gmdate('Y-m-d H:i', $c['time'])) ?></td>
+              <td class="text-end text-nowrap">
+                <?php if (!$isHead && $canManage): ?>
+                  <button class="btn btn-sm <?= $headSeen ? 'btn-outline-warning' : 'btn-outline-primary' ?>" name="commit" value="<?= e($c['hash']) ?>">
+                    <?= $headSeen ? '<i class="bi bi-arrow-counterclockwise me-1"></i>Rollback ke sini' : '<i class="bi bi-arrow-up me-1"></i>Maju ke sini' ?>
+                  </button>
+                <?php endif; ?>
+              </td>
+            </tr>
+          <?php if ($isHead) { $headSeen = true; } endforeach; ?>
+          </tbody>
+        </table>
+      </div>
+    <?php if ($canManage): ?>
+    </form>
+    <?php endif; ?>
+    <div class="form-text">Ditampilkan <?= count($log['commits']) ?> commit terakhir yang ada di server (repo yang di-clone panel bersifat dangkal: riwayatnya mulai dari commit saat clone).</div>
+  </div>
+</div>
+<?php endif; ?>
+
+<div class="card stat-card mb-3">
+  <div class="card-header bg-white fw-semibold"><i class="bi bi-list-check me-1"></i>Riwayat deploy</div>
+  <div class="card-body p-0">
+    <?php if ($history === []): ?>
+      <p class="text-muted text-center py-4 mb-0">Belum ada deploy yang tercatat. Git Pull, webhook, dan rollback yang mengubah commit akan muncul di sini.</p>
+    <?php else: ?>
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle mb-0 small" id="deployHistory">
+        <thead><tr><th>Waktu</th><th>Sumber</th><th>Commit</th><th>Status</th><th>Keterangan</th></tr></thead>
+        <tbody>
+        <?php foreach ($history as $h): ?>
+          <tr>
+            <td class="text-nowrap"><?= e((string) $h['created_at']) ?></td>
+            <td class="text-nowrap"><?= e($sourceLabel((string) $h['source'])) ?><?= $h['username'] ? ' <span class="text-muted">' . e((string) $h['username']) . '</span>' : '' ?></td>
+            <td class="text-nowrap"><code><?= e((string) ($h['commit_before'] ?: '-')) ?></code> <i class="bi bi-arrow-right"></i> <code><?= e((string) ($h['commit_after'] ?: '-')) ?></code></td>
+            <td><span class="badge text-bg-<?= $historyClass((string) $h['status']) ?>"><?= e((string) $h['status']) ?></span></td>
+            <td class="text-break"><?= e((string) $h['message']) ?></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table>
+    </div>
+    <?php endif; ?>
+  </div>
+</div>
+
+<h5 class="fw-semibold mt-4 mb-3"><i class="bi bi-rocket-takeoff me-1"></i>Webhook auto-deploy</h5>
 
 <?php if ($secretOnce !== null): ?>
 <div class="alert alert-success">
@@ -183,7 +297,7 @@ include __DIR__ . ($embed ? '/embed_header.php' : '/header.php');
       <p class="text-muted text-center py-4 mb-0">Belum ada kiriman. Gunakan tombol <em>Test</em> / <em>Redeliver</em> di server git untuk mencoba.</p>
     <?php else: ?>
     <div class="table-responsive">
-      <table class="table table-sm table-hover align-middle mb-0 small">
+      <table class="table table-sm table-hover align-middle mb-0 small" id="webhookDeliveries">
         <thead><tr><th>Waktu</th><th>Sumber</th><th>Ref</th><th>Commit</th><th>Status</th><th>Keterangan</th><th class="text-end">Durasi</th></tr></thead>
         <tbody>
         <?php foreach ($deliveries as $d): ?>
@@ -204,6 +318,7 @@ include __DIR__ . ($embed ? '/embed_header.php' : '/header.php');
   </div>
 </div>
 <?php endif; ?>
+
 
 </div>
 </div>

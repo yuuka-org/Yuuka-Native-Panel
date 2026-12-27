@@ -204,6 +204,15 @@ login (server git tidak bisa login atau mengisi Basic Auth):
 - Tanpa HTTPS, token GitLab / `X-Yuuka-Token` terkirim apa adanya (UI
   memperingatkan); HMAC tidak membocorkan secret.
 
+### Rollback
+
+`git-rollback-*` menerima hash 40 hex saja (validasi di PHP dan bash) dan
+memastikan commit itu leluhur HEAD atau `@{upstream}` branch yang sama,
+jadi tidak bisa dipakai untuk memasang commit sembarang yang kebetulan ada
+di object store (mis. di-fetch dari branch lain). `git reset --keep`
+dijalankan sebagai pemilik proyek, bukan root, dan tidak pernah membuang
+perubahan lokal.
+
 ## Content-Security-Policy & aset self-hosted
 
 Setiap respons panel membawa header (dikirim dari PHP, `app/helpers/csp.php`,

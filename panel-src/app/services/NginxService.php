@@ -785,22 +785,29 @@ final class NginxService
      * cleanly (never merges/rebases unattended) if local changes or a
      * diverged branch would require one.
      */
-    public static function gitPull(int $id, ?int $userId): array
+    /** @param string $source manual | webhook - dicatat di riwayat deploy */
+    public static function gitPull(int $id, ?int $userId, string $source = 'manual'): array
     {
         $site = self::find($id);
         if ($site === null) {
             throw new InvalidArgumentException('Website tidak ditemukan');
         }
+        $before = self::gitStatus($id) ?? [];
         // No git_repo_url check: repos cloned by hand (terminal) are
         // auto-detected from the .git folder on disk instead.
         $result = Executor::run('git-pull-website', [self::siteDirName($site)], null, 600);
         if (!$result['ok']) {
+            DeployService::record('website', $id, $source, (string) ($before['branch'] ?? ''), (string) ($before['commit'] ?? ''), (string) ($before['commit'] ?? ''), 'failed', 'Git pull gagal: ' . $result['output'], $userId);
             throw new RuntimeException('Gagal git pull: ' . $result['output']);
         }
 
         ActivityLog::record($userId, 'website.git_pull', "Git pull untuk {$site['domain']}");
 
-        return self::gitStatus($id);
+        $after = self::gitStatus($id) ?? ['is_git' => false];
+        if (($after['commit'] ?? null) !== ($before['commit'] ?? null)) {
+            DeployService::record('website', $id, $source, (string) ($after['branch'] ?? ''), (string) ($before['commit'] ?? ''), (string) ($after['commit'] ?? ''), 'success', '', $userId);
+        }
+        return $after;
     }
 
     /** @return array{is_git:bool,branch?:string,commit?:string,message?:string,date?:string,remote?:string}|null null if the website doesn't exist */
@@ -972,6 +979,7 @@ final class NginxService
         $pdo->prepare('DELETE FROM domains WHERE website_id = :id')->execute(['id' => $id]);
         $pdo->prepare('DELETE FROM websites WHERE id = :id')->execute(['id' => $id]);
         WebhookService::deleteForTarget('website', $id);
+        DeployService::deleteForTarget('website', $id);
 
         ActivityLog::record($userId, 'website.delete', "Website dihapus: {$site['domain']} (files_removed=" . ($deleteFiles ? 'yes' : 'no') . ')');
     }

@@ -258,7 +258,7 @@ test('webhook auto-deploy: hanya kiriman bertanda tangan yang men-deploy', async
   assert.equal(commits('it-hook.test'), start + 2, 'token GitLab');
 
   await page.reload();
-  const history = await page.locator('table').innerText();
+  const history = await page.locator('#webhookDeliveries').innerText();
   for (const s of ['success', 'rejected', 'ignored', 'ping']) assert.match(history, new RegExp(s), `riwayat memuat ${s}`);
   await shot(page, 'webhook-website');
 
@@ -299,8 +299,76 @@ test('webhook auto-deploy: hanya kiriman bertanda tangan yang men-deploy', async
   assert.equal(r.status, 202);
   assert.equal(commits('it-hookapp'), appStart + 1);
   await page.reload();
-  assert.match(await page.locator('table').innerText(), /success/);
+  assert.match(await page.locator('#webhookDeliveries').innerText(), /success/);
   await shot(page, 'webhook-nodejs');
+
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});
+
+test('rollback: pindah ke commit lama dan maju lagi, riwayat deploy tercatat', async () => {
+  const fx = JSON.parse(fs.readFileSync(path.join(WORK, 'fixtures.json'), 'utf8'));
+  const head = (name) => Number(fs.readFileSync(path.join(WORK, 'mock-git', name), 'utf8'));
+  const { ctx, page, problems } = await session();
+  page.on('dialog', (d) => d.accept());
+  await login(page, 'it_admin');
+  const submit = (locator) => Promise.all([page.waitForLoadState('load'), locator.click()]);
+  const row = (subject) => page.locator('#commitTable tr', { hasText: new RegExp(`${subject}(?![0-9])`) });
+
+  const site = `${BASE}/website_autodeploy?id=${fx.website_git}`;
+  await page.goto(site);
+  const latest = head('it-hook.test');
+  assert.ok(latest >= 3, `tes webhook sebelumnya sudah membuat beberapa commit (${latest})`);
+  assert.match(await page.locator('#deployHistory').innerText(), /Webhook/, 'pull dari webhook tercatat di riwayat');
+  assert.match(await row(`versi ${latest}`).innerText(), /Aktif/);
+
+  // Webhook aktif -> rollback menjeda webhook (checkbox default tercentang).
+  await submit(page.locator('button:has-text("Aktifkan Webhook")'));
+  await submit(row('versi 1').locator('button'));
+  assert.match(await flashText(page), /Kode sekarang di commit/);
+  assert.equal(head('it-hook.test'), 1);
+  assert.match(await page.locator('.card-header', { hasText: 'Webhook' }).innerText(), /Dijeda/, 'webhook dijeda saat rollback');
+  assert.match(await row(`versi ${latest}`).innerText(), /Terbaru di remote/);
+  assert.match(await row(`versi ${latest}`).locator('button').innerText(), /Maju ke sini/);
+  const hist = await page.locator('#deployHistory tbody tr').first().innerText();
+  assert.match(hist, /Rollback\s+it_admin/);
+  assert.match(hist, /success/);
+  await shot(page, 'rollback-website');
+
+  // Commit di luar riwayat branch: ditolak panel-exec, dicatat gagal, HEAD tetap.
+  await page.evaluate(() => { document.querySelector('#commitTable button[name=commit]').value = 'f'.repeat(40); });
+  await submit(page.locator('#commitTable button[name=commit]').first());
+  assert.match(await flashText(page), /bukan bagian dari riwayat/);
+  assert.equal(head('it-hook.test'), 1);
+  assert.match(await page.locator('#deployHistory tbody tr').first().innerText(), /failed/);
+  // Format bukan 40 hex: ditolak sebelum sampai ke panel-exec.
+  await page.evaluate(() => { document.querySelector('#commitTable button[name=commit]').value = '--hard'; });
+  await submit(page.locator('#commitTable button[name=commit]').first());
+  assert.match(await flashText(page), /Commit tidak valid/);
+
+  // Maju lagi ke commit terbaru.
+  await submit(row(`versi ${latest}`).locator('button'));
+  assert.equal(head('it-hook.test'), latest);
+  assert.match(await row(`versi ${latest}`).innerText(), /Aktif/);
+
+  // Viewer: melihat riwayat & commit, tanpa tombol rollback.
+  const viewer = await session();
+  await login(viewer.page, 'it_viewer');
+  await viewer.page.goto(site);
+  assert.ok(await viewer.page.locator('#commitTable').count() === 1);
+  assert.equal(await viewer.page.locator('#commitTable button').count(), 0);
+  await viewer.ctx.close();
+
+  // Aplikasi Node.js: rollback memicu build & restart di background.
+  const marker = fs.readFileSync(path.join(WORK, 'mock-exec.log'), 'utf8').length;
+  await page.goto(`${BASE}/nodejs_autodeploy?id=${fx.nodejs_git}`);
+  await submit(row('versi 1').locator('button'));
+  assert.match(await flashText(page), /Build & restart berjalan di background/);
+  assert.equal(head('it-hookapp'), 1);
+  const calls = fs.readFileSync(path.join(WORK, 'mock-exec.log'), 'utf8').slice(marker);
+  assert.match(calls, /git-rollback-nodeapp it-hookapp [a-f0-9]{40}\n[\s\S]*pm2-deploy-start it-hookapp/, 'rollback lalu deploy, berurutan');
+  assert.match(await page.locator('#deployHistory tbody tr').first().innerText(), /Rollback[\s\S]*deploying/);
+  await shot(page, 'rollback-nodejs');
 
   assert.deepEqual(problems, []);
   await ctx.close();

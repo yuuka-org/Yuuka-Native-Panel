@@ -3480,10 +3480,75 @@ op_git_status_website() {
     printf 'is_git\tyes\0branch\t%s\0commit\t%s\0message\t%s\0date\t%s\0remote\t%s\0' "$branch" "$commit" "$message" "$date" "$remote"
 }
 
+# Daftar commit untuk halaman Deploy (pilihan rollback). Record NUL-terminated:
+#   head<TAB><hash HEAD>
+#   upstream<TAB><hash @{u}>            (kalau branch punya upstream)
+#   commit<TAB><hash><TAB><short><TAB><unix time><TAB><author><TAB><subject>
+# Commit dari HEAD DAN dari upstream (setelah rollback, commit yang lebih baru
+# hanya ada di origin/<branch> - tetap ditampilkan supaya bisa maju lagi).
+# --first-parent: satu baris per merge, bukan isi branch fitur. Clone panel
+# dangkal (--depth 1), jadi riwayatnya mulai dari commit pertama yang di-clone.
+op_git_log_website() {
+    local name="$1" limit="${2:-30}"
+    [[ "$limit" =~ ^[0-9]{1,3}$ ]] && (( limit >= 1 && limit <= 100 )) || limit=30
+    git_resolve_site_dir "$name"
+    local dir="$GIT_SITE_DIR"
+    [[ -d "${dir}/.git" ]] || fail "Bukan repo git (tidak ada .git)"
+    local g=(run_as_user "$GIT_USER" git -c safe.directory="$dir" -C "$dir")
+    local head upstream="" line
+    head=$("${g[@]}" rev-parse --verify -q HEAD 2>/dev/null) || fail "Repo belum punya commit"
+    printf 'head\t%s\0' "$head"
+    local revs=(HEAD)
+    if upstream=$("${g[@]}" rev-parse --verify -q '@{upstream}' 2>/dev/null); then
+        printf 'upstream\t%s\0' "$upstream"
+        revs+=('@{upstream}')
+    fi
+    # %x09 = TAB; subject terakhir supaya TAB di dalamnya (jarang) tidak
+    # menggeser kolom lain. Newline tidak mungkin ada di %s.
+    while IFS= read -r line; do
+        printf 'commit\t%s\0' "$line"
+    done < <("${g[@]}" log --first-parent -n "$limit" --date-order --format='%H%x09%h%x09%ct%x09%an%x09%s' "${revs[@]}" -- 2>/dev/null)
+    return 0
+}
+
+# Rollback (atau maju lagi) ke commit tertentu: `git reset --keep`, sebagai
+# user pemilik situs (bukan root - lihat op_git_pull_website).
+#   - Hanya commit yang ada di riwayat HEAD atau upstream branch ini (tidak
+#     bisa "rollback" ke commit sembarang / dangling / dari branch lain).
+#   - --keep (bukan --hard): perubahan lokal yang belum di-commit TIDAK
+#     pernah dibuang - git menolak kalau file yang berubah ikut berbeda di
+#     commit tujuan. File untracked (upload, .env, node_modules) tidak
+#     disentuh sama sekali.
+#   - Branch tetap sama; Git Pull / push berikutnya fast-forward lagi ke
+#     commit terbaru di remote.
+op_git_rollback_website() {
+    local name="$1" target="${2:-}"
+    require_match "$target" '^[a-f0-9]{40}$' "commit (40 hex)"
+    git_resolve_site_dir "$name"
+    local dir="$GIT_SITE_DIR"
+    [[ -d "${dir}/.git" ]] || fail "Bukan repo git (tidak ada .git)"
+    local g=(run_as_user "$GIT_USER" git -c safe.directory="$dir" -C "$dir")
+    "${g[@]}" cat-file -e "${target}^{commit}" 2>/dev/null || fail "Commit ${target:0:12} tidak ada di repo server"
+    local branch
+    branch=$("${g[@]}" symbolic-ref -q --short HEAD 2>/dev/null) || fail "HEAD tidak menunjuk ke branch (detached) - checkout branch dulu"
+    if ! "${g[@]}" merge-base --is-ancestor "$target" HEAD 2>/dev/null \
+        && ! "${g[@]}" merge-base --is-ancestor "$target" '@{upstream}' 2>/dev/null; then
+        fail "Commit ${target:0:12} bukan bagian dari riwayat branch ${branch}"
+    fi
+    local out
+    if ! out=$("${g[@]}" reset --keep "$target" 2>&1); then
+        fail "Rollback ditolak: ada perubahan lokal yang belum di-commit pada file yang berbeda di commit tujuan. ${out}"
+    fi
+    fm_reapply_terminal_acl "$dir"
+    echo "OK: ${branch} sekarang di $("${g[@]}" rev-parse --short HEAD)"
+}
+
 # Varian Node.js App untuk operasi git di atas (basis folder + pemilik beda).
 op_git_clone_nodeapp()  { GIT_BASE="$NODEAPPS_BASE" GIT_OWNER="nodeapps:nodeapps" op_git_clone_website "$@"; }
 op_git_pull_nodeapp()   { GIT_BASE="$NODEAPPS_BASE" GIT_OWNER="nodeapps:nodeapps" op_git_pull_website "$@"; }
 op_git_status_nodeapp() { GIT_BASE="$NODEAPPS_BASE" GIT_OWNER="nodeapps:nodeapps" op_git_status_website "$@"; }
+op_git_log_nodeapp()    { GIT_BASE="$NODEAPPS_BASE" GIT_OWNER="nodeapps:nodeapps" op_git_log_website "$@"; }
+op_git_rollback_nodeapp() { GIT_BASE="$NODEAPPS_BASE" GIT_OWNER="nodeapps:nodeapps" op_git_rollback_website "$@"; }
 
 # Clone isi proyek satu Website/Node.js App ke yang lain (mis. satu repo Git
 # berisi bagian PHP dan Node). Hanya MENAMBAH/MENIMPA file - tidak pernah
@@ -5061,9 +5126,13 @@ case "$SUBCOMMAND" in
     git-clone-website)     op_git_clone_website "$@" ;;
     git-pull-website)      op_git_pull_website "$@" ;;
     git-status-website)    op_git_status_website "$@" ;;
+    git-log-website)       op_git_log_website "$@" ;;
+    git-rollback-website)  op_git_rollback_website "$@" ;;
     git-clone-nodeapp)     op_git_clone_nodeapp "$@" ;;
     git-pull-nodeapp)      op_git_pull_nodeapp "$@" ;;
     git-status-nodeapp)    op_git_status_nodeapp "$@" ;;
+    git-log-nodeapp)       op_git_log_nodeapp "$@" ;;
+    git-rollback-nodeapp)  op_git_rollback_nodeapp "$@" ;;
     project-clone)         op_project_clone "$@" ;;
     fs-remove-website)     op_fs_remove_website "$@" ;;
     fs-remove-nodeapp)     op_fs_remove_nodeapp "$@" ;;

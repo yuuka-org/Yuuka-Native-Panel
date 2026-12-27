@@ -597,7 +597,7 @@ ditelusuri.
 
 ## Webhook auto-deploy tidak men-deploy
 
-Buka tab **Auto Deploy** website/aplikasi itu dan lihat **Riwayat
+Buka tab **Deploy** website/aplikasi itu dan lihat **Riwayat
 kiriman**, lalu cocokkan dengan halaman *Recent Deliveries* di server git:
 
 - **Tidak ada baris sama sekali**: kiriman tidak sampai ke panel. Server git
@@ -617,4 +617,21 @@ kiriman**, lalu cocokkan dengan halaman *Recent Deliveries* di server git:
   Settings > Umum.
 - **`409` "Folder belum berupa repo git"**: clone repo dulu.
 - **`429`**: lebih dari 30 kiriman per menit; tunggu sebentar.
+
+## Rollback ditolak
+
+- **"ada perubahan lokal yang belum di-commit"**: ada file ter-track yang
+  diedit langsung di server (File Manager / Terminal) dan file itu juga
+  berbeda di commit tujuan. Commit + push perubahannya, atau buang dengan
+  `git checkout -- <file>` di Terminal, lalu ulangi.
+- **"bukan bagian dari riwayat branch"**: commit itu dari branch lain.
+  Rollback hanya bergerak di branch yang sedang di-checkout.
+- **"HEAD tidak menunjuk ke branch (detached)"**: repo di-checkout ke
+  commit/tag langsung. Di Terminal: `git checkout <branch>`.
+- **Commit yang dicari tidak ada di daftar**: clone panel dangkal, jadi
+  commit sebelum clone tidak ada di server. Di Terminal:
+  `git fetch --deepen=50` (atau `git fetch --unshallow`), lalu muat ulang tab.
+- **Setelah rollback, kode kembali ke versi baru sendiri**: webhook masih
+  aktif dan ada push / Redeliver. Jeda webhook (centang saat rollback,
+  atau switch Aktif di bagian webhook).
 

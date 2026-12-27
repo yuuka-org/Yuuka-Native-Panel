@@ -246,7 +246,7 @@ final class WebhookService
         try {
             if ($hook['target_type'] === 'nodejs') {
                 self::waitForNodeDeploy($id);
-                $pull = NodeService::gitPull($id, null, true);
+                $pull = NodeService::gitPull($id, null, true, 'webhook');
                 $commit = (string) ($pull['commit'] ?? '');
                 $status = 'success';
                 $message = match ($pull['restart']) {
@@ -257,7 +257,7 @@ final class WebhookService
                     default => "Commit {$commit}",
                 };
             } else {
-                $pull = NginxService::gitPull($id, null);
+                $pull = NginxService::gitPull($id, null, 'webhook');
                 $commit = (string) ($pull['commit'] ?? '');
                 $status = 'success';
                 $message = "Situs di commit {$commit}";
@@ -457,6 +457,7 @@ final class WebhookService
                 throw new RuntimeException('Deploy sebelumnya tidak selesai dalam ' . (self::WAIT_DEPLOY_SECONDS / 60) . ' menit');
             }
             sleep(5);
+            NodeService::refreshDeploying(); // hasil isDeploying() di-cache per request
         }
     }
 

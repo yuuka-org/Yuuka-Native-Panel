@@ -142,6 +142,12 @@ final class NodeService
         return self::$deployingCache ??= nodejs_pm2_deploy_running();
     }
 
+    /** Lupakan cache deployingNames() - untuk loop yang menunggu deploy selesai. */
+    public static function refreshDeploying(): void
+    {
+        self::$deployingCache = null;
+    }
+
     public static function isDeploying(array $app): bool
     {
         return in_array((string) $app['pm2_name'], self::deployingNames(), true);
@@ -951,10 +957,11 @@ final class NodeService
      * re-registered in PM2 - so the new code is live without a manual
      * Restart. An app the operator stopped stays stopped.
      *
+     * @param string $source manual | webhook - dicatat di riwayat deploy
      * @return array{is_git:bool,changed:bool,restart:string,commit?:string,...}
      *   restart: 'restarted' | 'deploying' (background) | 'unchanged' (nothing new pulled) | 'stopped'
      */
-    public static function gitPull(int $id, ?int $userId, bool $background = false): array
+    public static function gitPull(int $id, ?int $userId, bool $background = false, string $source = 'manual'): array
     {
         $app = self::find($id);
         if ($app === null) {
@@ -963,9 +970,11 @@ final class NodeService
         if (self::isDeploying($app)) {
             throw new InvalidArgumentException('Deploy sebelumnya masih berjalan - tunggu sampai selesai');
         }
-        $before = self::gitStatus($id)['commit'] ?? null;
+        $beforeStatus = self::gitStatus($id) ?? [];
+        $before = $beforeStatus['commit'] ?? null;
         $result = Executor::run('git-pull-nodeapp', [$app['app_name']], null, 600);
         if (!$result['ok']) {
+            DeployService::record('nodejs', $id, $source, (string) ($beforeStatus['branch'] ?? ''), (string) $before, (string) $before, 'failed', 'Git pull gagal: ' . $result['output'], $userId);
             throw new RuntimeException('Gagal git pull: ' . $result['output']);
         }
         $status = self::gitStatus($id) ?? ['is_git' => false];
@@ -973,28 +982,45 @@ final class NodeService
 
         $restart = 'unchanged';
         if ($changed) {
-            $proc = nodejs_pm2_status_map()[$app['pm2_name']] ?? null;
-            if ($proc !== null && ($proc['status'] ?? '') === 'stopped') {
-                $restart = 'stopped';
-            } else {
-                NodeWorkerService::adoptManualWorkers($app, $userId);
-                $current = self::find($id) ?? $app;
-                $deploy = self::runDeploy(
-                    $background, $current['pm2_name'], self::buildEcosystem($current), (string) $current['node_version'],
-                    $current['build_command'] ?: null, NodeWorkerService::disabledPm2Names($id),
-                    self::runtimeArg($current)
-                );
-                if (!$deploy['ok']) {
-                    ActivityLog::record($userId, 'nodejs.git_pull', "Git pull untuk {$app['app_name']} ({$before} -> " . ($status['commit'] ?? '?') . '), restart gagal');
-                    throw new RuntimeException('Git pull berhasil, tapi build/restart gagal' . ($background ? ' dimulai' : '') . ': ' . $deploy['output']);
-                }
-                $restart = $background ? 'deploying' : 'restarted';
+            try {
+                $restart = self::redeployAfterGitChange($app, $userId, $background);
+            } catch (RuntimeException $e) {
+                DeployService::record('nodejs', $id, $source, (string) ($status['branch'] ?? ''), (string) $before, (string) ($status['commit'] ?? ''), 'failed', $e->getMessage(), $userId);
+                ActivityLog::record($userId, 'nodejs.git_pull', "Git pull untuk {$app['app_name']} ({$before} -> " . ($status['commit'] ?? '?') . '), restart gagal');
+                throw new RuntimeException('Git pull berhasil, tapi ' . $e->getMessage());
             }
+            DeployService::record('nodejs', $id, $source, (string) ($status['branch'] ?? ''), (string) $before, (string) ($status['commit'] ?? ''), DeployService::statusForRestart($restart), '', $userId);
         }
 
         $detail = $changed ? "{$before} -> " . ($status['commit'] ?? '?') . ", {$restart}" : 'tidak ada perubahan';
         ActivityLog::record($userId, 'nodejs.git_pull', "Git pull untuk {$app['app_name']} ({$detail})");
         return $status + ['changed' => $changed, 'restart' => $restart];
+    }
+
+    /**
+     * Setelah isi folder berubah karena git (pull / rollback): build ulang
+     * dan daftarkan ulang app + worker di PM2, kecuali app sedang di-Stop.
+     *
+     * @return string 'restarted' | 'deploying' | 'stopped'
+     * @throws RuntimeException build/restart gagal (dimulai)
+     */
+    public static function redeployAfterGitChange(array $app, ?int $userId, bool $background): string
+    {
+        $proc = nodejs_pm2_status_map()[$app['pm2_name']] ?? null;
+        if ($proc !== null && ($proc['status'] ?? '') === 'stopped') {
+            return 'stopped';
+        }
+        NodeWorkerService::adoptManualWorkers($app, $userId);
+        $current = self::find((int) $app['id']) ?? $app;
+        $deploy = self::runDeploy(
+            $background, $current['pm2_name'], self::buildEcosystem($current), (string) $current['node_version'],
+            $current['build_command'] ?: null, NodeWorkerService::disabledPm2Names((int) $app['id']),
+            self::runtimeArg($current)
+        );
+        if (!$deploy['ok']) {
+            throw new RuntimeException('build/restart gagal' . ($background ? ' dimulai' : '') . ': ' . $deploy['output']);
+        }
+        return $background ? 'deploying' : 'restarted';
     }
 
     /** @return array<int,array{date:string,count:int}> kosong-isi nol bila app belum punya domain */
@@ -1042,6 +1068,7 @@ final class NodeService
         $pdo->prepare('DELETE FROM domains WHERE nodejs_app_id = :id')->execute(['id' => $id]);
         $pdo->prepare('DELETE FROM nodejs_apps WHERE id = :id')->execute(['id' => $id]);
         WebhookService::deleteForTarget('nodejs', $id);
+        DeployService::deleteForTarget('nodejs', $id);
 
         ActivityLog::record($userId, 'nodejs.delete', "Aplikasi dihapus: {$app['app_name']} (files_removed=" . ($deleteFiles ? 'yes' : 'no') . ')');
     }
